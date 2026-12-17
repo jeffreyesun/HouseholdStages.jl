@@ -3,18 +3,18 @@
 ############################################################
 
 # Partial equilibrium (the rental rate `R` is exogenous), so there is no market
-# to clear. The "outer loop" is the life-cycle solve itself: a finite-horizon
-# backward induction over the single `CapitalInvestmentStage` household block, then a
-# forward cohort sweep. Both loops are DRIVER logic — the age-specific ability
-# profile is threaded through `env` here, never inside a household stage. The
-# inner per-age V backward and Λ push come from the library's stage verbs
-# (`backward!` / `forward!`). See `model.jl` for the one-stage block.
+# to clear. The "outer loop" is the life-cycle solve itself: the library's
+# `solve_transition_given_env_path!` runs a finite-horizon backward induction over
+# the single investment-composition household block and then a forward cohort
+# sweep, and reports the block's `at_start` moment `mean_h_start` each age. The
+# age-specific ability profile is threaded through `env` here, never inside a
+# household stage. See `model.jl` for the one-stage block.
 #
-# Backward: from a zero terminal continuation, sweep ages N_age … 1, seating each
-# age's policy `h ↦ h'(h)` at its env `(; R, a = ability_at_age(t))`.
-# Forward: a cohort born at `h0` (a point mass) is pushed age 1 … N_age through
-# those policies; the age-t marginal is the human-capital distribution of the
-# age-t cross-section. The marginal over ALL ages is the hump-shaped life-cycle
+# The transition path runs from a zero terminal continuation over ages N_age … 1,
+# seating each age's policy `h ↦ h'(h)` at its env `(; R, a = ability_at_age(t))`;
+# its forward sweep pushes a cohort born at `h0` (a point mass) through those
+# policies. The age-t marginal is the human-capital distribution of the age-t
+# cross-section, and the profile over ALL ages is the hump-shaped life-cycle
 # human-capital profile — the non-degenerate cross-section the model exists to
 # produce.
 
@@ -36,28 +36,18 @@ function human_capital_life_cycle(p = human_capital_params; verbosity = 1)
 
     env_at(t) = (; R = p.R, a = ability_at_age(t, p))
 
-    # Backward induction: store each age's continuation V (V_by_age[t] is the
-    # value at the START of age t). Terminal continuation past the last age is 0.
-    V_by_age = Vector{Array{Float64}}(undef, p.N_age)
-    V_next   = zeros(p.N_h)
-    for t in p.N_age:-1:1
-        V_next       = copy(backward!(hh, V_next, env_at(t)))
-        V_by_age[t]  = V_next
-    end
+    # Finite-horizon solve: backward induction down the age-indexed env path from
+    # a zero terminal continuation, then the forward push of the newborn cohort.
+    # `Λ_path[t]` is the age-t marginal and `V_path[t]` the value at the START of
+    # age t; `moments_path[t].mean_h_start` is its mean human capital.
+    i0       = argmin(abs.(h_grid .- p.h0))
+    Λ_0      = zeros(p.N_h); Λ_0[i0] = 1.0
+    tr       = solve_transition_given_env_path!(hh, [env_at(t) for t in 1:p.N_age];
+                                                Λ_0, V_T = zeros(p.N_h))
+    V_by_age = tr.V_path[1:p.N_age]
+    Λ_panel  = reduce(hcat, tr.Λ_path[1:p.N_age])
 
-    # Forward cohort sweep: a unit point mass at the grid point nearest h0,
-    # pushed through each age's seated policy. Re-seating the age-t kernel via a
-    # cheap re-backward at env_at(t) guarantees the right policy for each push.
-    i0      = argmin(abs.(h_grid .- p.h0))
-    Λ       = zeros(p.N_h); Λ[i0] = 1.0
-    Λ_panel = zeros(p.N_h, p.N_age)
-    for t in 1:p.N_age
-        Λ_panel[:, t] = Λ                                   # age-t marginal (start of age t)
-        backward!(hh, t < p.N_age ? V_by_age[t + 1] : zeros(p.N_h), env_at(t))
-        Λ = copy(forward!(hh, Λ))                           # push h ↦ h'(h) for this age
-    end
-
-    mean_h_by_age  = vec(sum(h_grid .* Λ_panel; dims = 1))
+    mean_h_by_age  = [m.mean_h_start for m in tr.moments_path]
     lifetime_mean_h = sum(mean_h_by_age) / p.N_age
     earnings_by_age = p.R .* mean_h_by_age
     peak_age        = argmax(mean_h_by_age)

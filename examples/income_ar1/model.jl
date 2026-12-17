@@ -163,7 +163,7 @@ Build the AR(1)-income household block. The income process is discretized
 OFFLINE by `rouwenhorst` into `(y_grid, T)`; the package then sees the plain
 constant-matrix spine
 
-    MarkovStage(:income; transition_matrix = T) ∘ IncomeStage ∘ ConsumptionSavingsStage,
+    MarkovStage(:income; transition_matrix = T') ∘ IncomeStage ∘ ConsumptionSavingsStage,
 
 byte-identical to Aiyagari's hand-written chain. `A_mean = ∫ wealth dΛ`
 (aggregate self-insurance buffer) is the attached moment.
@@ -177,18 +177,16 @@ function income_ar1_household(p = income_ar1_params; method = :rouwenhorst)
         :income => Discrete(y_grid),
     )
 
-    shock   = MarkovStage(layout; axis = :income, transition_matrix = T)
-    receipt = IncomeStage(layout;
-        wealth_post = (; wealth, income, env) -> (1 + env.r) * wealth + env.w * income,
-    )
+    shock   = MarkovStage(layout; axis = :income, transition_matrix = T')
+    receipt = IncomeStage(layout)
     savings = ConsumptionSavingsStage(layout;
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)),
+        utility = (; c) -> u_crra(c, Val(p.σ)),
     )
 
     hh = shock ∘ receipt ∘ savings
-    return define_moments!(hh;
-        A_mean = at_end(integrand = :wealth, reduce = sum),
+    return moments_at_end(hh;
+        A_mean = :wealth,
     )
 end
 

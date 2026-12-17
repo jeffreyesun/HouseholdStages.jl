@@ -1,28 +1,23 @@
 ###############################################################
-# De Nardi solve — finite-horizon sweep + dynastic closure    #
+# De Nardi solve — transition path + dynastic closure         #
 ###############################################################
 
-# Two example-side outer loops over the `replicate_age` block (`model.jl`):
+# Two pieces over the age-slice chain (`model.jl`):
 #
-#   (1) FINITE-HORIZON BACKWARD SWEEP `a = N…1`. A `ProductStage`'s `backward!`
-#       runs each age independently, so we thread each age-(a+1)'s continuation
-#       value into age-a's component by hand, seating every age's savings policy.
-#       Done once — policies do not depend on the dynastic distribution.
+#   (1) THE COHORT PASS. `solve_transition_given_env_path!` runs the one-period
+#       chain along the per-age env path: backward `a = N…1` with terminal value
+#       zero (the warm-glow bequest sits inside the exit stage) seats every age's
+#       policy, then the forward sweep pushes the newborn cohort `a = 1…N`. Each
+#       age's exit composite leaks the dying fraction; the exit stage's
+#       `bequest_w` `at_start` moment reports the assets those deaths bequeath.
 #
-#   (2) DYNASTIC FIXED POINT. The dynasty links the assets the dying bequeath to
-#       the assets newborns inherit. We iterate the newborn inherited-wealth
-#       distribution `g`: seed a unit cohort with `g` (via an `EntryStage`), push
-#       it forward `a = 1…N` (each age the exit composite leaks the dying
-#       fraction), tally the cross-age distribution of bequeathed assets, and set
-#       the next `g` to that distribution. At the fixed point one death funds one
-#       newborn (total bequest mass = total birth mass = 1), so the dynasty is a
-#       genuine cross-generation stationary distribution.
-#
-# Each age's deaths leave their POST-SAVINGS assets `a'`. Since survival `s(a)` is
-# scalar at each age, exit scales the cohort uniformly: the post-savings mass is
-# `Λ_next / s(a)` (`Λ_next` = the survivors carried into age a+1), and the dying
-# fraction is `(1−s(a))` of it. The final age-N cohort all die (no age N+1), so its
-# whole post-savings mass is bequeathed — the bequest masses then telescope to 1.
+#   (2) THE DYNASTIC FIXED POINT. The dynasty links the assets the dying bequeath
+#       to the assets newborns inherit. We iterate the newborn inherited-wealth
+#       distribution `g`: seed a unit cohort with `g` through an `EntryStage`, run
+#       the cohort pass, tally the cross-age bequest distribution from the
+#       moments, and set the next `g` to it. At the fixed point one death funds
+#       one newborn (total bequest mass = total birth mass = 1), so the dynasty is
+#       a genuine cross-generation stationary distribution.
 
 include("model.jl")
 
@@ -51,35 +46,23 @@ function dn_top_share(wgrid::AbstractVector, mass_w::AbstractVector, q::Real)
 end
 
 """
-Solve the De Nardi dynastic life-cycle model: a single finite-horizon backward
-sweep to seat policies, then an outer fixed point on the newborn inherited-wealth
-distribution `g` (the dynastic link). Each dynastic pass seeds newborns with `g`
-through an `EntryStage`, runs the forward cohort sweep accumulating bequeathed
-assets, and updates `g`. Returns the seated value, the per-age asset profile and
+Solve the De Nardi dynastic life-cycle model: one `solve_transition_given_env_path!`
+over the age-slice chain seats the policies and pushes the newborn cohort through the
+life cycle, the exit stage's `bequest_w` moment tallies the bequests, and an outer
+fixed point on the newborn inherited-wealth distribution `g` closes the dynasty. Each
+dynastic pass seeds newborns with `g` through an `EntryStage` and updates `g` to the
+bequest distribution. Returns the seated value, the per-age asset profile and
 surviving-mass profile, the pooled cross-sectional wealth distribution, and wealth
 moments (mean, top-decile share, total pooled mass).
 """
 function de_nardi_solve(p = de_nardi_params; max_outer = 60, tol = 1e-7, verbosity = 1)
-    hh      = de_nardi_household(p)
-    product = hh.buffer.stages[1]
-    comp    = product.buffer.components
-    comp_layout = start_layout(comp[1])
-    out_layout  = end_layout(product)
+    hh     = de_nardi_age_chain(p)
+    layout = start_layout(hh)
     nw, nε, N = p.N_w, length(p.ε_grid), p.N
 
-    env_age(a) = (; r = p.r, y = dn_age_earnings(a, p), age = a)
-    wgrid = getproperty.(cell_array(comp_layout)[:, 1, 1, 1], :wealth)   # ascending wealth grid
+    env_path = [(; r = p.r, y = dn_age_earnings(a, p), age = a) for a in 1:N]
+    wgrid    = axis_grid(layout, :wealth)               # ascending wealth grid
 
-    # (1) Backward induction — V_{N+1} = 0; warm-glow bequest is inside the exit stage #
-    #--------------------------------------------------------------------------------#
-    V_next = zeros(nw, nε, 1, 1)
-    for a in N:-1:1
-        V_next = copy(backward!(comp[a], V_next, env_age(a)))
-    end
-    V_finite = all(isfinite, V_next)
-
-    # (2) Dynastic fixed point on the newborn inherited-wealth distribution `g` #
-    #-------------------------------------------------------------------------#
     π0  = dn_income_stationary(p)
     g_w = zeros(nw); g_w[1] = 1.0                       # initial guess: newborns start with no inheritance
 
@@ -88,6 +71,9 @@ function de_nardi_solve(p = de_nardi_params; max_outer = 60, tol = 1e-7, verbosi
     age_mean_wlth = zeros(N)
     dyn_gap = NaN
     iters_done = 0
+    V = zeros(nw, nε, 1, 1)
+    V_finite = true
+    moments_last = nothing
     for outer in 1:max_outer
         iters_done = outer
         # Seed newborns with the inherited-wealth distribution `g` ⊗ ergodic income,
@@ -96,22 +82,26 @@ function de_nardi_solve(p = de_nardi_params; max_outer = 60, tol = 1e-7, verbosi
         @views for j in 1:nε
             g_field[:, j, 1, 1] .= g_w .* π0[j]
         end
-        entry    = EntryStage(comp_layout; entry = g_field)
+        entry    = EntryStage(layout; entry = g_field)
         backward!(entry, zeros(nw, nε, 1, 1), NamedTuple())          # seat g
-        Λ_enter  = copy(forward!(entry, zeros(nw, nε, 1, 1)))        # newborns = g_field
+        Λ_0      = copy(forward!(entry, zeros(nw, nε, 1, 1)))        # newborns = g_field
+
+        # The cohort pass: backward induction `a = N…1` and the forward cohort sweep
+        # `a = 1…N`, each age on its own env; the exit moment pairs with its inflow.
+        path = solve_transition_given_env_path!(hh, env_path;
+                                                Λ_0, V_T = zeros(nw, nε, 1, 1))
+        V        = path.V_path[1]
+        V_finite = all(isfinite, V)
+        moments_last = path.moments_path
 
         bequest_w = zeros(nw)
         for a in 1:N
-            Λ_stack[:, :, a] .= dropdims(Λ_enter; dims = (3, 4))
-            mass_by_age[a]    = sum(Λ_enter)
-            age_mean_wlth[a]  = mass_by_age[a] > 0 ?
-                sum(wgrid .* vec(sum(Λ_stack[:, :, a]; dims = 2))) / mass_by_age[a] : 0.0
-            Λ_next = copy(forward!(comp[a], Λ_enter))
-            s_a    = dn_survival(a, p)
-            post_w = vec(sum(dropdims(Λ_next ./ s_a; dims = (3, 4)); dims = 2))  # post-savings wealth marginal
-            frac   = a < N ? (1 - s_a) : 1.0                          # dying fraction (all of the final cohort)
-            bequest_w .+= frac .* post_w
-            Λ_enter = Λ_next
+            mp = path.moments_path[a]
+            Λ_a = path.Λ_path[a]
+            Λ_stack[:, :, a] .= dropdims(Λ_a; dims = (3, 4))
+            mass_by_age[a]   = mp.mass
+            age_mean_wlth[a] = mp.mass > 0 ? mp.wealth_total / mp.mass : 0.0
+            bequest_w .+= mp.bequest_w
         end
 
         g_new   = bequest_w ./ sum(bequest_w)
@@ -122,8 +112,8 @@ function de_nardi_solve(p = de_nardi_params; max_outer = 60, tol = 1e-7, verbosi
 
     # Moments — pooled cross-section over living ages (mass shrinks with age) #
     #-----------------------------------------------------------------------#
-    pooled_w   = vec(sum(Λ_stack; dims = (2, 3)))       # wealth marginal pooled over income & age
-    total_mass = sum(pooled_w)
+    pooled_w    = reduce(+, (mp.wealth_marginal for mp in moments_last))
+    total_mass  = sum(pooled_w)
     mean_wealth = sum(wgrid .* pooled_w) / total_mass
     top10 = dn_top_share(wgrid, pooled_w, 0.10)
     top1  = dn_top_share(wgrid, pooled_w, 0.01)
@@ -140,7 +130,7 @@ function de_nardi_solve(p = de_nardi_params; max_outer = 60, tol = 1e-7, verbosi
         @printf "  top 1%%  wealth share    : %.4f\n" top1
     end
 
-    return (; V = V_next, Λ = Λ_stack, mean_wealth, top10, top1,
+    return (; V, Λ = Λ_stack, mean_wealth, top10, top1,
               total_mass, mass_by_age, age_mean_wealth = age_mean_wlth,
               g = g_w, dyn_gap, iters = iters_done)
 end

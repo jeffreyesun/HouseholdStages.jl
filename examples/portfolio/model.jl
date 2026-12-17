@@ -60,8 +60,8 @@ const portfolio_params = PortfolioParams()
 
 """
 Build the portfolio household block `IncomeShock ∘ Receipt ∘ ConsumptionSavings ∘ Portfolio`, with
-`mean_wealth = ∫ wealth dΛ` attached (θ* is read via `policy` in the driver). Four existing stages, no
-bespoke household stage.
+`mean_wealth = ∫ wealth dΛ` attached and the risky share declared on the Portfolio leaf as
+`risky_share`. Four existing stages, no bespoke household stage.
 """
 function portfolio_household(p = portfolio_params)
     layout = GriddedLayout(
@@ -69,19 +69,20 @@ function portfolio_household(p = portfolio_params)
         :income => Discrete(p.y_grid),
     )
 
-    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y)
+    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y')
     receipt = WealthChangeStage(layout;                                       # cash-on-hand x = a + w·y
         wealth_post = (; wealth, income, env) -> wealth + env.w * income)        # defaults: (; axis = :wealth)
     savings = ConsumptionSavingsStage(layout;
         β               = p.β,
-        utility         = (cell, c) -> u_crra(c, Val(p.σ)))
-        # defaults: (; axis = :wealth, skip_monotonicity_check = false, utility_axes = nothing)
+        utility         = (; c) -> u_crra(c, Val(p.σ)))
+        # defaults: (; axis = :wealth, skip_monotonicity_check = false)
     # Gaussian excess-return moments matched to the two-point lottery's excess returns.
     μx = sum(p.p_risky .* (p.R_risky .- p.R_f))                               # E[R_k] − R_f = 0.03
     σx = sqrt(sum(p.p_risky .* (p.R_risky .- p.R_f) .^ 2) - μx^2)             # sd of R_k − R_f = 0.20
     portfolio = GaussianLoadingStage(layout;                                     # defaults: (; axis = :wealth, loading_bounds = (0.0, 1.0), cost = (θ; env) -> 0.0)
         anchor = p.R_f, increment_mean = μx, increment_sd = σx)
+    portfolio = with_moments(portfolio; risky_share = policy((; cell) -> cell.θstar))
 
     hh = shock ∘ receipt ∘ savings ∘ portfolio
-    return define_moments!(hh; mean_wealth = at_end(integrand = :wealth, reduce = sum))
+    return moments_at_end(hh; mean_wealth = :wealth)
 end

@@ -29,7 +29,7 @@ function bewley_steady_state(p = bewley_params; r = p.r, verbosity = 1)
     hh  = bewley_household(p)
     env = bewley_env(r)
     res = solve_steady_state_given_env!(hh, env)
-    m   = compute_moments(hh, res.Λ, env)
+    m   = res.moments
 
     gap = 1 / p.β - 1 - r   # impatience gap; > 0 ⇒ stationary distribution exists
 

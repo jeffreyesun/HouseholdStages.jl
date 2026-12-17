@@ -78,14 +78,13 @@ function tech_adopt_household(p = params)
     discount = TimeDiscountingStage(layout; β = p.β)
     choice = LogitChoiceStage(layout;
         axis        = :technology,
-        cost_matrix = adoption_cost_matrix(p),
+        cost_matrix = adoption_cost_matrix(p)',
         ε           = p.ε)
 
     hh = flow ∘ discount ∘ choice
 
-    return define_moments!(hh;
-        adoption_share = at_end(integrand = (; technology) -> technology == :adopted ? 1.0 : 0.0,
-                                reduce = sum),
+    return moments_at_end(hh;
+        adoption_share = (; technology) -> technology == :adopted ? 1.0 : 0.0,
     )
 end
 

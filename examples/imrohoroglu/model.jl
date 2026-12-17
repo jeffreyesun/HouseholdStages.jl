@@ -76,23 +76,22 @@ function imrohoroglu_household(p = imrohoroglu_params)
         :employment => Discrete(p.y_grid),
     )
 
-    shock   = MarkovStage(layout; axis = :employment, transition_matrix = p.P_e)
+    shock   = MarkovStage(layout; axis = :employment, transition_matrix = p.P_e')
     receipt = IncomeStage(layout;
         wealth_post = (; wealth, employment, env) -> (1 + env.r) * wealth + env.w * employment,
         axis        = :wealth,
     )
     savings = ConsumptionSavingsStage(layout;
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)),
+        utility = (; c) -> u_crra(c, Val(p.σ)),
         axis    = :wealth,
     )
 
     a_floor = p.a_min
     hh = shock ∘ receipt ∘ savings
-    return define_moments!(hh;
-        A_mean           = at_end(integrand = :wealth, reduce = sum),
-        frac_constrained = at_end(integrand = (; wealth) -> wealth <= a_floor + 1e-9 ? 1.0 : 0.0,
-                                  reduce = sum),
+    return moments_at_end(hh;
+        A_mean           = :wealth,
+        frac_constrained = (; wealth) -> wealth <= a_floor + 1e-9 ? 1.0 : 0.0,
     )
 end
 

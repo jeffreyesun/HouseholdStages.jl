@@ -24,22 +24,21 @@ probability.
 function soft_default_steady_state(p = soft_default_params; env = soft_default_env(p), verbosity = 1)
     hh  = soft_default_household(p)
     res = solve_steady_state_given_env!(hh, env)
-    m   = compute_moments(hh, res.Λ, env)
+    m   = res.moments
 
     wealth_axis = GriddedContinuous(p.w_min, p.w_max, p.N_w; spacing = :linear)
     w_grid      = collect(Float64, axisvalues(wealth_axis))
 
-    θ = HouseholdStages.policy(hh.buffer.stages[2])        # DefaultChoice (MixingStage) leaf, θ(w, income)
+    θ = res.policies.θstar                    # θ*(w, income), tabulated on the mixing leaf
     Λ = res.Λ
-    avg_default = sum(θ .* Λ) / sum(Λ)                     # mass-weighted mean default probability
+    avg_default = m.θ_mean / m.mass_default   # mass-weighted mean default probability
 
     # Default should concentrate in the debt region: compare the mass-weighted mean
-    # θ on the debt slice (w < 0) vs the asset slice (w ≥ 0).
-    debt_rows  = findall(<(0), w_grid)
-    asset_rows = findall(>=(0), w_grid)
-    mass_debt  = sum(@view Λ[debt_rows, :]);  mass_asset = sum(@view Λ[asset_rows, :])
-    θ_debt  = mass_debt  > eps() ? sum(θ[debt_rows, :]  .* Λ[debt_rows, :])  / mass_debt  : 0.0
-    θ_asset = mass_asset > eps() ? sum(θ[asset_rows, :] .* Λ[asset_rows, :]) / mass_asset : 0.0
+    # θ on the debt slice (w < 0) vs the asset slice (w ≥ 0). The θ and mass moments
+    # pair with the distribution entering the default choice (after the income shock).
+    mass_debt  = m.mass_debt;  mass_asset = m.mass_asset
+    θ_debt  = mass_debt  > eps() ? m.θ_debt  / mass_debt  : 0.0
+    θ_asset = mass_asset > eps() ? m.θ_asset / mass_asset : 0.0
 
     if verbosity > 0
         @printf "Soft-default steady state (r = %.3f, σ = %.1f, κ = %.2f, w∈[%.2f, %.2f])\n" env.r p.σ p.cost_curvature p.w_min p.w_max

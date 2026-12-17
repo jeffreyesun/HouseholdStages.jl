@@ -22,7 +22,7 @@ function imrohoroglu_steady_state(p = imrohoroglu_params; verbosity = 1)
     hh  = imrohoroglu_household(p)
     env = imrohoroglu_env(p)
     res = solve_steady_state_given_env!(hh, env)
-    m   = compute_moments(hh, res.Λ, env)
+    m   = res.moments
 
     gap = 1 / p.β - 1 - p.r
 

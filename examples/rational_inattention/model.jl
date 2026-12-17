@@ -2,45 +2,41 @@
 # Gaussian / variance rational inattention — savings + attention   #
 ###################################################################
 
-# An incomplete-markets savings household that ALSO chooses the dispersion
-# of its next-period wealth state at an information cost — the Sims (2003)
-# / Maćkowiak–Wiederholt variance-RI reading. The point of this example:
-# the entire within-period problem is FOUR existing library stages, in
-# time order, with **no bespoke household stage rolled here** —
+# An incomplete-markets savings household that ALSO chooses how precisely it
+# tracks its next-period wealth, at an information cost — the Sims (2003)
+# Gaussian rational-inattention reading. The within-period problem is FOUR
+# existing library stages, in time order, with no bespoke household stage:
 #
 #     IncomeShock ∘ Receipt ∘ ConsumptionSavings ∘ Attention
 #
 # `IncomeShock`        — `MarkovStage` on the income axis.
-# `Receipt`            — `WealthChangeStage` `b ↦ (1+r) b + w·y`.
+# `Receipt`            — `IncomeStage` `b ↦ (1+r) b + w·y`.
 # `ConsumptionSavings` — `ConsumptionSavingsStage` picks next-period
 #                        wealth `b'` on the wealth grid; `c = b_in − b'`.
-# `Attention`          — `MeanPreservingSpreadStage` picks the CONTINUOUS
-#                        dispersion `θ ∈ [0, θ_max]` of a Gaussian
-#                        mean-preserving spread of `b'` (sd θ, clamped to the
-#                        grid) at the information cost `c(θ) = λ·θ²` — a
-#                        stand-in for `λ·KL(θ)`. `θ = 0` is perfect attention
-#                        (no noise, no cost); larger `θ` is a noisier signal
-#                        about the state, paid for inversely through `λ`.
+# `Attention`          — `MeanPreservingSpreadStage` picks the sd
+#                        `θ ∈ (0, θ_max]` of a Gaussian mean-preserving spread
+#                        of `b'` (clamped to the grid): the noise in where the
+#                        household's savings land.
 #
-# Why θ* is interior (not the naive θ*=0). A pure mean-preserving spread on
-# a globally concave continuation always picks θ=0 (Jensen + a positive
-# cost). The bite here is the **borrowing constraint**: for poor, near-
-# constrained households the continuation value in wealth is locally
-# convex (the low draw is floored at the constraint, the high draw escapes
-# it), so a small dispersion carries option value. `MeanPreservingSpreadStage`
-# solves the continuous θ per cell (scan + Newton on the smooth Gaussian
-# objective) and seats the optimum θ*(x); the quadratic information cost
-# λ·θ² disciplines it. The result is a sensible
-# attention gradient — θ* high for the constrained poor, → 0 for the
-# wealthy — and θ* falls everywhere as λ rises (the RI comparative static).
+# The information cost is the Shannon mutual information of a Gaussian
+# signal, `λ·log(θ_max/θ)`: tracking wealth to within sd θ, against a prior
+# sd θ_max, costs λ per nat. Perfect attention (θ → 0) costs without bound
+# and no attention (θ = θ_max) is free, so θ* rises with λ. A household
+# trades the loss from noise, which grows with the curvature of its
+# continuation value, against that cost.
+#
+# Noise that would carry wealth below the borrowing constraint is floored at
+# it, so near the constraint dispersion is partly a free put: at small λ the
+# poorest choose more noise than the middle of the wealth grid, and the floor
+# adds to the wealth households carry beyond what they chose to save. A small
+# prior sd keeps that addition small; the driver reports it.
 #
 # Returns are exogenous (partial equilibrium): there is no market to clear,
 # so the "outer loop" is a single `solve_steady_state_given_env!`. The
 # borrowing constraint (`b' ≥ 0`, the grid floor) plus impatience
 # (`β·(1+r) < 1`) deliver a stationary wealth distribution.
 #
-# Literature: Sims (2003, JME) "Implications of Rational Inattention";
-# Maćkowiak & Wiederholt (2009, AER) "Optimal Sticky Prices under RI".
+# Literature: Sims (2003, JME) "Implications of Rational Inattention".
 
 using HouseholdStages
 
@@ -53,12 +49,12 @@ using HouseholdStages
     σ :: Float64       = 3.0                       # CRRA (concavity drives the attention choice)
     r :: Float64       = 0.03                      # exogenous net return on wealth
     w :: Float64       = 1.0                       # wage (income scale)
-    λ :: Float64       = 0.01                      # information-cost scale  c(θ) = λ·θ²
+    λ :: Float64       = 1e-4                      # information cost per nat
     y_grid :: Vector{Float64} = [0.6, 1.0, 1.4]
     P_y    :: Matrix{Float64} = [0.7 0.2 0.1;
                                  0.2 0.6 0.2;
                                  0.1 0.2 0.7]
-    θ_max :: Float64   = 1.0                       # dispersion cap (θ = 0 is perfect attention)
+    θ_max :: Float64   = 0.1                       # prior sd of wealth: no attention at all
     N_w   :: Int       = 80
     w_min :: Float64   = 0.0
     w_max :: Float64   = 8.0
@@ -76,9 +72,10 @@ const rational_inattention_params = RationalInattentionParams()
 
 """
 Build the variance-RI household block `IncomeShock ∘ Receipt ∘ ConsumptionSavings ∘ Attention`,
-with `mean_wealth = ∫ wealth dΛ` attached. Four existing stages, no bespoke household stage: the
-`Attention` leaf is a `MeanPreservingSpreadStage` choosing the continuous dispersion θ ∈ [0, θ_max]
-of next-period wealth at the information cost `c(θ) = λ·θ²` (a stand-in for `λ·KL`).
+with `mean_wealth = ∫ wealth dΛ` and the wealth households meant to carry attached, and the seated
+attention policy θ* tabulated as the `dispersion` policy. Four existing stages, no bespoke household
+stage: the `Attention` leaf is a `MeanPreservingSpreadStage` choosing the sd θ ∈ (0, θ_max] of the
+noise in next-period wealth at the mutual-information cost `λ·log(θ_max/θ)`.
 """
 function rational_inattention_household(p = rational_inattention_params)
     layout = GriddedLayout(
@@ -86,14 +83,17 @@ function rational_inattention_household(p = rational_inattention_params)
         :income => Discrete(p.y_grid),
     )
 
-    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y)
+    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y')
     receipt = IncomeStage(layout)               # (1+r)·wealth + w·income, the standard receipt
     savings = ConsumptionSavingsStage(layout;   # defaults: (; axis = :wealth)
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)))
+        utility = (; c) -> u_crra(c, Val(p.σ)))
     attention = MeanPreservingSpreadStage(layout; axis = :wealth, θ_max = p.θ_max,
-        cost = (θ; env) -> env.λ * θ^2)               # λ·θ² — stand-in for λ·KL(θ)
+        cost = (θ; env) -> env.λ * log(p.θ_max / θ))
+    attention = with_moments(attention;
+        intended_wealth = at_start(:wealth),
+        dispersion      = policy((; cell) -> cell.θstar))
 
     hh = shock ∘ receipt ∘ savings ∘ attention
-    return define_moments!(hh; mean_wealth = at_end(integrand = :wealth, reduce = sum))
+    return moments_at_end(hh; mean_wealth = :wealth)
 end

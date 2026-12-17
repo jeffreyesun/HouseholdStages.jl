@@ -64,10 +64,11 @@ with the manager acting on the realized post-deterioration mileage.
 Costs are exogenous (partial equilibrium): no market to clear, so the outer loop
 is a single `solve_steady_state_given_env!`. The `:decision` axis is transient
 and gone by block end, so the stationary `Λ` is a pure mileage distribution; the
-driver reconstructs the per-mileage replacement probability `π(replace | x)` from
-the converged `(V, Λ)` with the same softmax (plain driver arithmetic, no block
-internals) and weights it by the choice-time (post-deterioration) distribution
-`Λ_choice = Tᵀ·Λ`.
+choice leaf's own moments report the choice-time mass by mileage
+(`choice_mass`), the mass the logit routes to replace (`replace_mass`), and the
+choice-time mean mileage. The driver reads the per-mileage replacement
+probability `π(replace | x)` as their ratio — the split the logit stage itself
+made, on the distribution the deterioration `MarkovStage` handed it.
 
 Headline result (`β = 0.90`, `ε = 1.0`, `RC = 150`, `c(x) = x`, grid `[0, 30]`):
 

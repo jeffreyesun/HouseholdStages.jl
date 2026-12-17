@@ -44,12 +44,12 @@ states; `N_a = 250` log-spaced asset points on `[0, 40]`.
 ```
 r                  = 0.0300   β(1+r) = 0.9785  (< 1 ⇒ impatient)
 ΣΛ                 = 1.000000
-A_mean (buffer)    = 0.5940
-frac at constraint = 0.2312
+A_mean (buffer)    = 0.5915
+frac at constraint = 0.2396
 ```
 
 The small buffer (`A_mean ≈ 0.59`, well under one period's mean income)
-together with ~23% of households at the constraint is the textbook
+together with ~24% of households at the constraint is the textbook
 buffer-stock signature: impatience keeps assets low, and the precautionary
 motive alone holds the buffer up.
 

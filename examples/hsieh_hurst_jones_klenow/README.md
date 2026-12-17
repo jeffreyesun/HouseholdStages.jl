@@ -6,7 +6,7 @@ tax entry into some occupations. The wedges misallocate talent; removing them
 reallocates workers and raises output. From "The Allocation of Talent and
 U.S. Economic Growth" (Econometrica 2019).
 
-The household block is the catalog's exact composition — **existing library
+The household block is an exact composition — **existing library
 stages only**.
 
 ## Household block
@@ -25,8 +25,7 @@ OccChoice ∘ Flow ∘ Discount
 
 So `V(occ, group) = logsumexp_j[ −τ[group,j] + wage_j + β·V(j, group) ]`.
 State space: `(group, occupation)`; group is a fixed type, occupation ergodic.
-The group-varying wedge is exactly the `FromEnv`-style heterogeneity the
-catalog flags.
+The group-varying wedge is exactly `FromEnv`-style heterogeneity.
 
 (Fidelity note: HHJK's comparative advantage is a Fréchet occupation-talent
 draw; here occupations differ by a group-neutral productivity, so the
@@ -41,9 +40,9 @@ caller's outer loop). Single `solve_steady_state_given_env!`.
 Headline result (the disadvantaged group taxed on the skilled occupation):
 
 ```
-Occupation shares within each group (each group mass 1/2):
-   skilled : advantaged = 0.43   disadvantaged = 0.11
-   home    : advantaged = 0.02   disadvantaged = 0.08
+Occupation shares within each group:
+   skilled : advantaged = 0.85   disadvantaged = 0.23
+   home    : advantaged = 0.03   disadvantaged = 0.16
 ```
 
 The wedge pushes the disadvantaged group out of the high-wage skilled

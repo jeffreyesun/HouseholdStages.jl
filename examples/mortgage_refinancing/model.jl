@@ -73,8 +73,9 @@ const mortgage_params = MortgageParams()
 
 """
 Build the LTV-gated mortgage-refinancing block via the auxiliary-choice-axis pattern (existing stages
-only, no bespoke stage). `mean_wealth`, `mean_mortgage` attached as moments; the refinancing rate is
-computed driver-side from the choice policy (a transition statistic, invisible to an `at_end` integrand).
+only, no bespoke stage). `mean_wealth` and `mean_mortgage` are attached `at_end`; `refi_mass =
+∫ 1{m' ≠ m} dΛ` is attached `at_start` on `Pay`, where both the chosen balance and the old one are
+live (a transition statistic, invisible to an `at_end` integrand).
 """
 function mortgage_household(p = mortgage_params)
     agrid = collect(range(0.0, p.a_max; length = p.N_a))
@@ -83,34 +84,36 @@ function mortgage_household(p = mortgage_params)
                  :mortgage => GriddedContinuous(p.m_grid),
                  :income   => Discrete(p.y_grid),
                  :hp       => Discrete(p.hp_grid))
-    block = GriddedLayout(axes_base..., :refi_choice => Discrete([1]))            # pre/post-choice: singleton
-    full  = GriddedLayout(axes_base..., :refi_choice => Discrete(collect(1:K)))   # choice block: full
+    layout = GriddedLayout(axes_base..., :refi_choice => Discrete([1]))            # pre/post-choice: singleton
+    full   = GriddedLayout(axes_base..., :refi_choice => Discrete(collect(1:K)))   # inside the choice: full
 
     # Net cash drawn from liquid when moving the balance m → m': principal change (cash-out +, prepay −),
     # less the fixed cost on any change, less interest on the new balance.
     cash(mc, m) = (mprime = p.m_grid[Int(mc)];
                    (mprime - m) - (mprime == m ? 0.0 : p.κ) - p.r_m * mprime)
 
-    shock_y = MarkovStage(block; axis = :income, transition_matrix = p.P_y)
-    shock_h = MarkovStage(block; axis = :hp,     transition_matrix = p.P_hp)
-    receipt = WealthChangeStage(block; axis = :wealth,                            # cash on hand
+    shock_y = MarkovStage(layout; axis = :income, transition_matrix = p.P_y')
+    shock_h = MarkovStage(layout; axis = :hp,     transition_matrix = p.P_hp')
+    receipt = WealthChangeStage(layout; axis = :wealth,                            # cash on hand
         wealth_post = (; wealth, income) -> (1 + p.r_a) * wealth + p.w * income)
-    choose  = ArgmaxStage(block, full; axis = :refi_choice, reward = zeros(K, 1))   # grows 1 → K
+    choose  = ArgmaxStage(layout, full; axis = :refi_choice, reward = zeros(K, 1))   # grows 1 → K
     ltvgate = BorrowingConstraintStage(full;                                      # cash-out beyond the LTV cap
         infeasible = (; refi_choice, mortgage, hp) -> (mprime = p.m_grid[Int(refi_choice)];
                                                        mprime > mortgage && mprime / hp > p.θ_ltv))
-    pay     = WealthChangeStage(full; axis = :wealth,                             # a ↦ max(a + cash(m',m), ε)
-        wealth_post = (; refi_choice, mortgage, wealth) -> max(wealth + cash(refi_choice, mortgage), p.ε))
+    pay     = with_moments(WealthChangeStage(full; axis = :wealth,                             # a ↦ max(a + cash(m',m), ε)
+            wealth_post = (; refi_choice, mortgage, wealth) -> max(wealth + cash(refi_choice, mortgage), p.ε));
+        refi_mass = at_start((; mortgage, refi_choice) -> p.m_grid[Int(refi_choice)] == mortgage ? 0.0 : 1.0))
     setm    = WealthChangeStage(full; axis = :mortgage,                           # m ↦ m'
         wealth_post = (; refi_choice) -> p.m_grid[Int(refi_choice)])
     forget  = ForgetfulSumStage(full; axis = :refi_choice)
-    savings = ConsumptionSavingsStage(block; β = p.β, axis = :wealth,             # c = a_post − a'
-        utility = (cell, c) -> u_crra(c, Val(p.σ)))
+    savings = ConsumptionSavingsStage(layout; β = p.β, axis = :wealth,             # c = a_post − a'
+        utility = (; c) -> u_crra(c, Val(p.σ)))
 
     hh = shock_y ∘ shock_h ∘ receipt ∘ choose ∘ ltvgate ∘ pay ∘ setm ∘ forget ∘ savings
-    return define_moments!(hh;
-        mean_wealth   = at_end(integrand = :wealth,   reduce = sum),
-        mean_mortgage = at_end(integrand = :mortgage, reduce = sum))
+    return moments_at_end(hh;
+        mean_wealth   = :wealth,
+        mean_mortgage = :mortgage,
+        total_mass    = 1.0)
 end
 
 

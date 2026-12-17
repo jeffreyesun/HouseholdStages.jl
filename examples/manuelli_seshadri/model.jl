@@ -5,9 +5,9 @@
 # Human capital is produced over TWO life phases — a full-time SCHOOLING phase
 # followed by an ON-THE-JOB phase — using the SAME Ben-Porath technology in both,
 # only with phase-specific ability and earnings availability. The household block
-# is therefore ONE existing library stage:
+# is therefore ONE existing library composition:
 #
-#     Household block = CapitalInvestmentStage(:h)
+#     Household block = ArgmaxStage(:h) ∘ TimeDiscountingStage
 #
 # exactly as in `examples/human_capital`. The Manuelli–Seshadri content is NOT a
 # new within-period primitive; it is DRIVER logic — a phase switch threaded through
@@ -29,11 +29,10 @@
 # (`earn = 0` in school). The convex cost `effort_cost(i) = price·(i/a)^{1/γ}` is
 # the inverted production function (`Q = a·input^γ`), cheaper at high ability `a` —
 # the engine of the schooling burst. With `γ ∈ (0,1)` the exponent `1/γ > 1` is
-# convex, so `production − effort_cost` is supermodular in `(h', h)` and
-# `CapitalInvestmentStage`'s divide-and-conquer monotone solve is valid.
+# convex, so `production − effort_cost` is supermodular in `(h', h)`.
 #
 # Reuse note: Caucutt–Lochner, Lee–Seshadri, and Daruich are the SAME household
-# block — `CapitalInvestmentStage(:h)` — with MORE phases (a longer `env_at(t)` schedule)
+# block — `ArgmaxStage(:h) ∘ TimeDiscountingStage` — with MORE phases (a longer `env_at(t)` schedule)
 # and, for Daruich, an extra public-transfer term in the budget. None needs a new
 # stage; they are longer driver schedules over this exact block. See `README.md`.
 
@@ -90,25 +89,26 @@ end
 #----------------------------------------------#
 
 """
-Build the Manuelli–Seshadri human-capital household block — a single library
-[`CapitalInvestmentStage`](@ref) on the `:h` axis. Earnings flow `production = earn·h`
+Build the Manuelli–Seshadri human-capital household block — an [`ArgmaxStage`](@ref)
+on the `:h` axis over the pairwise investment reward, discounted by a
+[`TimeDiscountingStage`](@ref). Earnings flow `production = earn·h`
 (zero in school), convex effort cost `price·(i/a)^{1/γ}` on gross investment. No
 bespoke household stage; the schooling→work phase is threaded through `env` by the
-finite-horizon driver. `mean_h` and `mean_earnings` moments attached.
+finite-horizon driver. `mean_h` and `mean_earnings` are attached at the start of the
+block, so they report the distribution entering each age.
 """
 function manuelli_seshadri_household(p = manuelli_seshadri_params)
     layout = GriddedLayout(
         :h => GriddedContinuous(p.h_min, p.h_max, p.N_h),
     )
 
-    invest = CapitalInvestmentStage(layout;
-        β            = p.β,
-        depreciation = p.δ,
-        production   = (h; env) -> env.earn * h,
-        effort_cost  = (i; env) -> i <= 0 ? 0.0 : env.price * (i / env.a)^(1 / p.γ))
-        # defaults: (; axis = :h)
+    effort_cost(i; env) = i <= 0 ? 0.0 : env.price * (i / env.a)^(1 / p.γ)
+    invest = ArgmaxStage(layout; axis = :h,
+        reward = (; before, after, env) -> env.earn * before -
+            effort_cost(max(after - (1 - p.δ) * before, 0.0); env)) ∘
+        TimeDiscountingStage(layout; β = p.β)
 
-    return define_moments!(invest;
-        mean_h        = at_end(integrand = :h, reduce = sum),
-        mean_earnings = at_end(integrand = (; h, env) -> env.earn * h, reduce = sum))
+    return moments_at_start(invest;
+        mean_h        = :h,
+        mean_earnings = (; h, env) -> env.earn * h)
 end

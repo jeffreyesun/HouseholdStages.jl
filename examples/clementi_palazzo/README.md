@@ -1,6 +1,6 @@
 # Clementi–Palazzo (2016) — entry + convex investment + endogenous exit
 
-A firm is an **agent block** under the §6 household↔firm dictionary; nothing in the
+A firm is an **agent block**, read through the firm readings in `STAGES.md`; nothing in the
 `V`/`Λ` machinery knows household from firm. This example reads the demographic and
 consumption-saving stages as firm dynamics, and **combines** two already-validated
 blocks into one recursion:
@@ -9,8 +9,8 @@ blocks into one recursion:
 |---|---|---|
 | wealth `b` | **capital** `k` | the operative continuous axis (`GriddedContinuous`) |
 | income / employment shock | **productivity** shock `z` | `MarkovStage(:z)` |
-| saving | **investment** `i = k'−(1−δ)k` | `CapitalInvestmentStage(:k)` |
-| convex saving / effort cost | **convex capital-adjustment cost** `φ·i²` | the `effort_cost` closure |
+| saving | **investment** `i = k'−(1−δ)k` | `ArgmaxStage(:k) ∘ TimeDiscountingStage` |
+| convex saving / effort cost | **convex capital-adjustment cost** `φ·i²` | the pairwise reward |
 | death | firm **exit** | `EndogenousExit` |
 | bequest / value of death | **scrap / liquidation value** `resale·k` | the required `bequest` field |
 | birth | firm **entry** | `EntryStage` (the additive `Λ += g` source) |
@@ -31,7 +31,7 @@ composite requires (declared at size 1, grown to 2 internally, collapsed back).
 ```
 Entry ∘ Profit ∘ Exit ∘ Invest ∘ Shock
 = EntryStage(g) ∘ UtilityStage(z·k^α − c_f) ∘ EndogenousExit(scrap)
-    ∘ CapitalInvestmentStage(:k) ∘ MarkovStage(:z)
+    ∘ ArgmaxStage(:k) ∘ TimeDiscountingStage ∘ MarkovStage(:z)
 ```
 
 (`∘` runs the left stage first in the forward sweep.) The backward (value) sweep runs the
@@ -46,7 +46,7 @@ V(k,z) = z·k^α − c_f
 (= `ArgmaxStage ∘ TimeDiscountingStage`) supplies the discount `β = 1/(1+r)` and picks
 next capital `k'`, paying the convex cost `φ·i²` on gross investment `i = k'−(1−δ)k`
 (disinvestment is free); `Exit` is the optimal-stopping `max(continuation, scrap)` — the
-§5(i) keep-vs-stop `ArgmaxStage` the exit composite wraps over `:exiting` — so a firm
+keep-vs-stop `ArgmaxStage` the exit composite wraps over `:exiting` — so a firm
 liquidates, collecting `scrap(k) = resale·k`, when even its best continuation falls below
 scrap; `Profit` adds the operating profit net of the **fixed operating cost** `c_f`;
 `Entry` adds the entrant inflow `M·g`.
@@ -61,10 +61,10 @@ firm mass settles at entrant-inflow / exit-rate.
 ## How this combines the two parent examples
 
 - **The convex-investment block** is `examples/capital_investment`:
-  `MarkovStage(:z) ∘ UtilityStage(z·k^α) ∘ CapitalInvestmentStage(:k)`. As there, the
+  `MarkovStage(:z) ∘ UtilityStage(z·k^α) ∘ ArgmaxStage(:k) ∘ TimeDiscountingStage`. As there, the
   `z`-dependent operating profit lives in a **separate** `UtilityStage` reading both `k`
-  and `z`, because `CapitalInvestmentStage`'s `(value; env)` closures see only the
-  operative axis `k` — this split is what gives the capital stock a non-degenerate
+  and `z`, because the investment reward `(; before, after)` sees only the
+  operative axis values — this split is what gives the capital stock a non-degenerate
   cross-section over `(k, z)`. Depreciation `δ` (and the convex cost) is what keeps the
   optimal capital finite under concave profit.
 - **The entry/exit composite** is `examples/hopenhayn`:
@@ -82,9 +82,9 @@ the bottom productivity states' continuation falls below scrap and those firms l
 ## What `steady_state.jl` reports
 
 A single `solve_steady_state_given_env!` over `(k, z, exiting)` at given prices (partial
-equilibrium), then: `V` finiteness; total firm mass; the **exit rate** (mass-weighted
-fraction of the pre-exit cross-section whose best continuation `C(k,z)` falls below
-`scrap(k)`, with the exact mass-balance cross-check `entry-flow = exit-flow`); mean
+equilibrium), then: `V` finiteness; total firm mass; the **exit rate** (the mass the
+exit stage removes, read from its `pre_exit`/`post_exit` mass moments, with the exact
+mass-balance cross-check `entry-flow = exit-flow`); mean
 capital; mass-weighted **mean `z` versus the entrant mean** (survivor selection — culling
 low-`z` firms lifts the survivor mean above the entrant mean); the spread of the
 `k`-marginal; and that capital rises in `z`.
@@ -107,8 +107,8 @@ block is solved at given prices; no market is cleared inside it.
 
 - `model.jl` — parameters, the Rouwenhorst `z`-process, the entrant distribution, the
   firm block `entry ∘ profit ∘ exit ∘ invest ∘ shock`, and `free_entry_residual`.
-- `steady_state.jl` — the stationary solve and the diagnostics above (including the
-  `best_continuation` reconstruction of the value the exit stage compares against scrap).
+- `steady_state.jl` — the stationary solve and the diagnostics above (exit flow, the
+  `:k`/`:z` marginals and capital-by-productivity read as moments).
 
 ## Literature
 

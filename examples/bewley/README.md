@@ -29,8 +29,7 @@ IncomeShock ∘ IncomeReceipt ∘ ConsumptionSavingsStage
 | `ConsumptionSavingsStage` | `ConsumptionSavingsStage` (`axis = :wealth`) | Choose next-period assets `a_end` on the asset grid; implicit budget `c = a_in − a_end`; CRRA utility. Inner argmax via divide-and-conquer monotone search. |
 
 No bespoke household stage: the block is three existing exported stages
-composed with `∘`. Two precautionary moments are attached via
-`define_moments!`:
+composed with `∘`. Two precautionary moments are attached to the block:
 
 - `A_mean = ∫ a dΛ` — the aggregate self-insurance buffer stock.
 - `frac_constrained = ∫ 𝟙{a ≈ a_min} dΛ` — the hand-to-mouth share pinned

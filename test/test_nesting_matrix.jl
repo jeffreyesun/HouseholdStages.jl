@@ -20,6 +20,9 @@ using Test, HouseholdStages
 module NestingMatrixTests
 
 using Test, HouseholdStages
+using HouseholdStages: boundaries
+
+const EXTENDED = "extended" in ARGS      # the tier `runtests.jl` selects, for the depth-3 case below
 
 L     = GriddedLayout(:group => Discrete([1]), :x => Discrete([1.0, 2.0, 3.0]))
 L_x1  = resize_axis(L, :x, 1)
@@ -29,14 +32,17 @@ L_g2  = GriddedLayout(:group => Discrete([1, 2]), :x => Discrete([1.0, 2.0, 3.0]
 
 # The two layout-changing primitives every case is built from: a `3 → 1` collapse and a `1 → 3` grow.
 collapse(l = L)  = ForgetfulSumStage(l; axis=:x)
-grow(l = L_x1, r = L) = MarkovStage(l, r; axis=:x, transition_matrix=fill(1 / 3, 1, 3))
+grow(l = L_x1, r = L) = MarkovStage(l, r; axis=:x, transition_matrix=fill(1 / 3, 3, 1))
 
 """
 The interior of a chain whose own components are all primitive: the boundaries they sit between, and
-a `nothing` for each of them.
+an empty menu, `(;)`, for each of them.
 """
 chain_interior(bounds::Tuple) =
-    (boundaries = bounds, interiors = ntuple(_ -> nothing, length(bounds) - 1))
+    (boundaries = bounds, interiors = ntuple(_ -> (;), length(bounds) - 1))
+
+"`bounds` with the `:group` axis moved onto level `k`, as a product rebuilding factor `k` moves them."
+at_level(k, bounds) = map(l -> grow_axis(l, :group, k:k), bounds)
 
 "a deterministic layout-shaped probe, distinct at every index so a permuted result differs."
 probe(sz::Tuple) = reshape([sin(0.7k) for k in 1:prod(sz)], sz)
@@ -75,20 +81,20 @@ end
 @testset "chain ⊕ chain" begin
     mkchain() = IdentityStage(L) ∘ collapse()
     p = mkchain() ⊕ mkchain()
-    @test interiors(p) == (chain_interior((L, L, L_x1)), chain_interior((L, L, L_x1)))
+    # Factor `k` sits at level `k` of the product axis throughout, its interior boundaries too (R6).
+    at(k) = chain_interior(at_level(k, (L, L, L_x1)))
+    @test interiors(p) == (at(1), at(2))
     nesting_case(p, ProductStage(p.spec, L2, L2_x1, interiors(p)); start_l=L2, end_l=L2_x1)
 end
 
-@testset "product ∘ product" begin
-    ch = (collapse() ⊕ collapse()) ∘ (grow() ⊕ grow())
-    @test boundaries(ch) == (L2, L2_x1, L2)
-    nesting_case(ch, ChainStage(ch.spec, boundaries(ch)); start_l=L2, end_l=L2)
-end
-
-@testset "product ∘ primitive" begin
-    ch = (collapse() ⊕ collapse()) ∘ grow(L2_x1, L2)
-    @test boundaries(ch) == (L2, L2_x1, L2)
-    nesting_case(ch, ChainStage(ch.spec, boundaries(ch)); start_l=L2, end_l=L2)
+@testset "product ∘ product, and product ∘ primitive" begin
+    # Whether the right operand is a product or a bare primitive spanning the same two layouts, the
+    # chain reports the same boundaries and the same two sweeps.
+    for right in (grow() ⊕ grow(), grow(L2_x1, L2))
+        ch = (collapse() ⊕ collapse()) ∘ right
+        @test boundaries(ch) == (L2, L2_x1, L2)
+        nesting_case(ch, ChainStage(ch.spec, boundaries(ch)); start_l=L2, end_l=L2)
+    end
 end
 
 @testset "chain containing ⊕" begin
@@ -99,7 +105,7 @@ end
 
 @testset "chain ⊕ primitive" begin
     p = (IdentityStage(L) ∘ collapse()) ⊕ collapse()
-    @test interiors(p) == (chain_interior((L, L, L_x1)), nothing)
+    @test interiors(p) == (chain_interior((L, L, L_x1)), (;))
     nesting_case(p, ProductStage(p.spec, L2, L2_x1, interiors(p)); start_l=L2, end_l=L2_x1)
 end
 
@@ -109,27 +115,50 @@ end
     nesting_case(p, ProductStage(p.spec, L2, L2); start_l=L2, end_l=L2)
 
     # The same heterogeneity with both factors regridding: a Markov collapse beside a ForgetfulSum.
-    q = MarkovStage(L, L_x1; axis=:x, transition_matrix=ones(3, 1)) ⊕ collapse()
+    q = MarkovStage(L, L_x1; axis=:x, transition_matrix=ones(1, 3)) ⊕ collapse()
     nesting_case(q, ProductStage(q.spec, L2, L2_x1); start_l=L2, end_l=L2_x1)
 end
 
-@testset "product over a chain whose interior regrids — the `replicate_age` shape" begin
+@testset "product over a chain whose interior regrids — the `replicate_across` shape" begin
     # The factor chain is size-1 on `:x` at BOTH ends and visits size 3 inside, so its interior is
-    # exactly what the product cannot determine from its own two layouts. This is the shape the two
-    # de Nardi models build.
+    # exactly what the product cannot determine from its own two layouts.
     inner() = ChainStage((grow(), collapse()))
     @test boundaries(inner()) == (L_x1, L, L_x1)
 
-    p = replicate_age(inner(), 3; axis=:group)
+    p = replicate_across(inner(), :group, 3)
     start_l = grow_axis(L_x1, :group, 3)
-    @test interiors(p) == ntuple(_ -> chain_interior((L_x1, L, L_x1)), 3)
+    @test interiors(p) == ntuple(k -> chain_interior(at_level(k, (L_x1, L, L_x1))), 3)
     nesting_case(p, ProductStage(p.spec, start_l, start_l, interiors(p)); start_l, end_l=start_l)
 
-    # `replicate_age` is handed ONE object N times; the factors must be N independent rebuilds.
+    # `replicate_across` is handed ONE object N times; the factors must be N independent rebuilds,
+    # each at its own level of the product axis, interior boundaries included (R6).
     comps = p.buffer.components
     @test length(comps) == 3
     @test comps[1] !== comps[2] !== comps[3]
-    @test all(c -> boundaries(c) == (L_x1, L, L_x1), comps)
+    @test all(k -> boundaries(comps[k]) == at_level(k, (L_x1, L, L_x1)), 1:3)
+end
+
+@testset "a chain that regrids the PRODUCT axis inside — stated directly, and as a factor" begin
+    # The interior the caller states is the one that is built: `bundle` splices it between the two
+    # ends it is given and moves nothing. The product's rebuild does move the factor onto its level,
+    # but only where the factor carries the product axis at its own size — a factor running `:group`
+    # 1 → 3 → 1 keeps its three levels inside while its ends take level `k`.
+    g(c)      = GriddedLayout(:group => Discrete([c]), :x => Discrete([1.0, 2.0]))
+    G3        = GriddedLayout(:group => Discrete([1, 2, 3]), :x => Discrete([1.0, 2.0]))
+    spread(c) = MarkovStage(g(c), G3; axis=:group, transition_matrix=fill(1 / 3, 3, 1))
+    gather(c) = MarkovStage(G3, g(c); axis=:group, transition_matrix=ones(1, 3))
+    chain(c)  = spread(c) ∘ gather(c)
+
+    direct = bundle(chain(1).spec, g(7), g(7), chain_interior((g(1), G3, g(1))))
+    @test boundaries(direct) == (g(7), G3, g(7))
+    round_trip(direct)
+
+    p = chain(1) ⊕ chain(1)
+    @test boundaries(components(p)[1]) == (g(1), G3, g(1))
+    @test boundaries(components(p)[2]) == (g(2), G3, g(2))
+    Λ = fill(1 / 4, 2, 2)
+    backward!(p, zeros(2, 2), NamedTuple())
+    @test sum(forward!(p, Λ)) ≈ 1.0 atol = 1e-12
 end
 
 @testset "chain containing a product over regridding chains — the de Nardi shape" begin
@@ -138,13 +167,13 @@ end
     # joins, so a contract implemented one level deep cannot rebuild this from the spec.
     factor() = ChainStage((grow(), collapse()))              # `:x` runs 1 → 3 → 1 between size-1 ends
     G        = grow_axis(L_x1, :group, 3)
-    ch       = IdentityStage(G) ∘ replicate_age(factor(), 3; axis=:group)
+    ch       = IdentityStage(G) ∘ replicate_across(factor(), :group, 3)
 
     @test boundaries(ch) == (G, G, G)
-    @test interiors(ch) == (nothing, ntuple(_ -> chain_interior((L_x1, L, L_x1)), 3))
+    @test interiors(ch) == ((;), ntuple(k -> chain_interior(at_level(k, (L_x1, L, L_x1))), 3))
     nesting_case(ch, ChainStage(ch.spec, boundaries(ch), interiors(ch)); start_l=G, end_l=G)
 
-    # The transition path rebuilds one chain per period from the spec, so it needs the whole of that
+    # The transition path rebuilds the chain from the spec, so it needs the whole of that
     # construction data. Every leaf here is linear, so its kernel does not move with `V` and the path
     # is the plain iterated sweep.
     V_T, Λ_0 = probe(layout_size(end_layout(ch))), probe(layout_size(start_layout(ch)))
@@ -160,72 +189,145 @@ end
 
     # Leaving the product's interior unstated is under-determined. The factor chain's two ends agree,
     # so the refusal lands on the leaf whose two layouts came out equal rather than at the chain.
-    err = @test_throws AssertionError ChainStage(ch.spec, boundaries(ch))
+    err = @test_throws DimensionMismatch ChainStage(ch.spec, boundaries(ch))
     @test occursin("inside a composite", err.value.msg)
+end
+
+# Depth 3, in the extended tier: building this shape spends about 15 minutes in the compiler,
+# in type-equality work under `_join`, which is more than the rest of the suite together. The case
+# stays here at full size because it is the only one that pins the recursion through a chain
+# factor's component interiors; ISSUES.md carries the cost.
+EXTENDED && @testset "product over a chain over a product over regridding chains" begin
+    # The outer product relevels its chain factor's interior boundaries AND the component
+    # interiors under them — the inner product's own per-factor chain joins — onto the outer level.
+    S     = GriddedLayout(:group => Discrete([1]), :sector => Discrete([1]),
+                          :x => Discrete([1.0, 2.0, 3.0]))
+    S_x1  = resize_axis(S, :x, 1)
+    inner()  = ChainStage((grow(S_x1, S), collapse(S)))       # `:x` runs 1 → 3 → 1 between size-1 ends
+    sector_l = grow_axis(S_x1, :sector, 2)
+    factor() = IdentityStage(sector_l) ∘ product(inner(), inner(); axis = :sector) ∘
+               IdentityStage(sector_l)
+
+    p = product(factor(), factor(); axis = :group)
+    for k in 1:2, chain in components(components(components(p)[k])[2])
+        @test all(l -> axis_grid(l, :group) == [k], boundaries(chain))
+    end
+
+    Λ = fill(1 / 4, 2, 2, 1)
+    backward!(p, zeros(2, 2, 1), NamedTuple())
+    @test sum(forward!(p, Λ)) ≈ 1.0 atol = 1e-12
 end
 
 @testset "construction errors — one per assert, each naming the fix" begin
     # The single-axis regrid invariant: a primitive may move only its operative axis.
-    err = @test_throws AssertionError MarkovStage(L, L_g2; axis=:x, transition_matrix=fill(1 / 3, 3, 3))
+    err = @test_throws ArgumentError MarkovStage(L, L_g2; axis=:x, transition_matrix=fill(1 / 3, 3, 3))
     @test occursin("operative axis", err.value.msg)
-    err = @test_throws AssertionError IdentityStage(L, L_x1)
+    err = @test_throws ArgumentError IdentityStage(L, L_x1)
     @test occursin("no operative axis", err.value.msg)
 
-    # …asserted from the INNER constructor, so assembling the six fields positionally — the form a
-    # relocation rebuilds through — cannot slip a mismatched pair past it, with or without the
-    # type parameters.
+    # …asserted from the INNER constructor, so assembling the seven fields positionally — the form a
+    # relocation rebuilds through — cannot slip a mismatched pair past it.
     s = IdentityStage(L)
-    err = @test_throws AssertionError typeof(s).name.wrapper(s.spec, L, L_x1, s.kernel, s.scratch, s.cache)
-    @test occursin("no operative axis", err.value.msg)
-    err = @test_throws AssertionError typeof(s)(s.spec, L, L_x1, s.kernel, s.scratch, s.cache)
+    err = @test_throws ArgumentError typeof(s).name.wrapper(s.spec, L, L_x1, s.kernel, s.scratch, s.cache, s.moments)
     @test occursin("no operative axis", err.value.msg)
     # The pair it was built from still goes through, unchanged.
-    @test start_layout(typeof(s).name.wrapper(s.spec, L, L, s.kernel, s.scratch, s.cache)) == L
+    @test start_layout(typeof(s).name.wrapper(s.spec, L, L, s.kernel, s.scratch, s.cache, s.moments)) == L
 
     # A literal matrix source of the wrong shape is refused at construction, by the fill that seats
     # it. The shapes are quoted as STORED: `MarkovStage` keeps `K = Tᵀ`, on a `(n_end, n_start)` face.
-    err = @test_throws AssertionError MarkovStage(L, L_x1; axis=:x, transition_matrix=ones(3, 3))
-    @test occursin("fill_field!: source fiber (3, 3) ≠ field face (1, 3)", err.value.msg)
+    err = @test_throws DimensionMismatch MarkovStage(L, L_x1; axis=:x, transition_matrix=ones(3, 3))
+    @test occursin("matrix field fill: the source's (3, 3) block does not fit the field's (1, 3) storage", err.value.msg)
 
     # Chain adjacency, at both entry points.
-    err = @test_throws AssertionError ChainStage((collapse(), IdentityStage(L)))
+    err = @test_throws ArgumentError ChainStage((collapse(), IdentityStage(L)))
     @test occursin("successor", err.value.msg)
-    @test_throws AssertionError collapse() ∘ IdentityStage(L)
-    err = @test_throws AssertionError ChainStage((IdentityStage(L) ∘ IdentityStage(L)).spec, (L, L))
+    @test_throws ArgumentError collapse() ∘ IdentityStage(L)
+    err = @test_throws ArgumentError ChainStage((IdentityStage(L) ∘ IdentityStage(L)).spec, (L, L))
     @test occursin("boundary layouts", err.value.msg)
 
     # Product uniformity: the factors sit between the same two boundaries.
-    err = @test_throws AssertionError product(IdentityStage(L), IdentityStage(L_x1); axis=:group)
+    err = @test_throws ArgumentError product(IdentityStage(L), IdentityStage(L_x1); axis=:group)
     @test occursin("in parallel between the same two boundaries", err.value.msg)
 
     # The product-level layouts carry the product axis at `n`, refused too small at either end …
     two   = (IdentityStage(L) ⊕ IdentityStage(L)).spec
     L3    = grow_axis(L, :group, 3)
-    err   = @test_throws AssertionError ProductStage(two, L, L)
+    err   = @test_throws ArgumentError ProductStage(two, L, L)
     @test occursin("one level per component", err.value.msg)
-    err = @test_throws AssertionError ProductStage(two, L2, L)
+    err = @test_throws ArgumentError ProductStage(two, L2, L)
     @test occursin("`group` axis is size 1", err.value.msg)
     # … and too large, which would otherwise construct and leave the surplus slices at zero.
-    @test_throws AssertionError ProductStage(two, L3, L3)
-    err = @test_throws AssertionError ProductStage(two, L2, L3)
+    @test_throws ArgumentError ProductStage(two, L3, L3)
+    err = @test_throws ArgumentError ProductStage(two, L2, L3)
     @test occursin("`group` axis is size 3", err.value.msg)
 
     # A regridding matrix source handed a single layout: the message names the two-layout form.
-    err = @test_throws AssertionError ArgmaxStage(L; axis=:x, reward=zeros(3, 1))
+    err = @test_throws DimensionMismatch ArgmaxStage(L; axis=:x, reward=zeros(3, 1))
     @test occursin("start_layout, end_layout", err.value.msg)
 
     # The two-layout form on a chain that regrids, reached directly and through a product component
     # whose interior was left unstated.
     ch = IdentityStage(L) ∘ collapse()
-    err = @test_throws AssertionError bundle(ch.spec, L, L_x1)
+    err = @test_throws ArgumentError bundle(ch.spec, L, L_x1)
     @test occursin("boundary sequence", err.value.msg)
-    err = @test_throws AssertionError ProductStage((ch ⊕ ch).spec, L2, L2_x1)
+    err = @test_throws ArgumentError ProductStage((ch ⊕ ch).spec, L2, L2_x1)
     @test occursin("boundary sequence", err.value.msg)
 
-    # `⊕` twice on the same axis stays refused, naming the fixed-layout invariant.
-    p = IdentityStage(L) ⊕ IdentityStage(L)
-    err = @test_throws AssertionError p ⊕ p
+    # A stage that does not carry the product axis at all is refused, naming the invariant.
+    err = @test_throws ArgumentError IdentityStage(L_g2) ⊕ IdentityStage(L_g2)
     @test occursin("fixed-layout invariant", err.value.msg)
+end
+
+@testset "`⊕` splices a product operand on its own axis, and nests one on another" begin
+    leg() = IdentityStage(L)
+    shape(p) = (length(components(p)), start_layout(p), end_layout(p),
+                axis_grid(start_layout(p), :group))
+    left, right = (leg() ⊕ leg()) ⊕ leg(), leg() ⊕ (leg() ⊕ leg())
+    flat = product(leg(), leg(), leg(); axis = :group)
+    @test shape(left) == shape(right) == shape(flat)
+    @test round_trip(left) == round_trip(right) == round_trip(flat)
+
+    p, q = leg() ⊕ leg(), leg()
+    @test length(components(p ⊕ q)) == 3
+
+    # A product on ANOTHER axis is a factor in its own right, so nesting still builds.
+    G  = GriddedLayout(:group => Discrete([1]), :age => Discrete([1]), :x => Discrete([1.0, 2.0]))
+    by_age() = replicate_across(IdentityStage(G), :age, 2)
+    nested   = by_age() ⊕ by_age()
+    @test length(components(nested)) == 2
+    @test layout_size(start_layout(nested)) == (2, 2, 2)
+end
+
+@testset "`bundle` takes the interior a composite spec needs" begin
+    # R12, on the shapes whose two ends do not determine them.
+    chain_interior_of(c) = (boundaries = boundaries(c), interiors = interiors(c))
+
+    # A chain whose two ends differ.
+    regridding = IdentityStage(L) ∘ collapse()
+    b = bundle(regridding.spec, L, L_x1, chain_interior_of(regridding))
+    @test boundaries(b) == (L, L, L_x1)
+    @test round_trip(b) == round_trip(IdentityStage(L) ∘ collapse())
+
+    # A chain whose ends are equal and whose interior regrids: `:x` runs 1 → 3 → 1.
+    inner   = ChainStage((grow(), collapse()))
+    squared = bundle(inner.spec, L_x1, L_x1, chain_interior_of(inner))
+    @test boundaries(squared) == (L_x1, L, L_x1)
+    @test round_trip(squared) == round_trip(ChainStage((grow(), collapse())))
+
+    # The same chain spec as a spec-level factor of a product — what a chain spec could not be while
+    # only the two-ends form existed. The interiors are the built chain's, at its own level.
+    G     = grow_axis(L_x1, :group, 3)
+    pspec = replicate_across(ChainStage((grow(), collapse())).spec, :group, 3)
+    p     = bundle(pspec, G, G, ntuple(_ -> chain_interior_of(ChainStage((grow(), collapse()))), 3))
+    @test boundaries(components(p)[2]) == map(l -> grow_axis(l, :group, 2:2), (L_x1, L, L_x1))
+    @test round_trip(p) == round_trip(replicate_across(ChainStage((grow(), collapse())), :group, 3))
+
+    # Without one, the refusal names the interior form — at the chain when its two ends differ, and
+    # at the component that regrids when they do not and the interior does.
+    err = @test_throws ArgumentError bundle(regridding.spec, L, L_x1)
+    @test occursin("pass the interior it reports", err.value.msg)
+    err = @test_throws DimensionMismatch bundle(pspec, G, G)
+    @test occursin("the boundaries and interiors that put it between them", err.value.msg)
 end
 
 @testset "an under-determined interior built from `FromEnv` sources — square, then refused at fill" begin
@@ -235,10 +337,10 @@ end
     # where the fiber `env` actually holds meets the face the square layouts allocated.
     grow_env()     = MarkovStage(L_x1, L;    axis=:x, transition_matrix=FromEnv(:T))
     collapse_env() = MarkovStage(L,    L_x1; axis=:x, transition_matrix=FromEnv(:S))
-    env            = (; T = fill(1 / 3, 1, 3), S = ones(3, 1))
+    env            = (; T = fill(1 / 3, 3, 1), S = ones(1, 3))
 
     # The refusal a stage that came out square raises the first time it is swept.
-    fill_refusal(stage, l) = @test_throws AssertionError backward!(stage, ones(layout_size(l)), env)
+    fill_refusal(stage, l) = @test_throws DimensionMismatch backward!(stage, ones(layout_size(l)), env)
 
     # `:x` runs 1 → 3 → 1 between size-1 ends, which the stated boundary sequence builds and runs.
     ch = grow_env() ∘ collapse_env()
@@ -249,18 +351,19 @@ end
     square = bundle(ch.spec, L_x1, L_x1)
     @test boundaries(square) == (L_x1, L_x1, L_x1)
     err = fill_refusal(square, L_x1)
-    @test occursin("fill_field!: source fiber", err.value.msg)
-    @test occursin("field face (1, 1)", err.value.msg)
+    @test occursin("matrix field fill: the source's", err.value.msg)
+    @test occursin("the field's (1, 1) storage", err.value.msg)
 
     # The same through a product whose interior is left unstated — the de Nardi shape, one level
     # deeper, where a literal source raises at the leaf whose two layouts came out equal.
     G   = grow_axis(L_x1, :group, 3)
-    ch2 = IdentityStage(G) ∘ replicate_age(ChainStage((grow_env(), collapse_env())), 3; axis=:group)
+    ch2 = IdentityStage(G) ∘ replicate_across(ChainStage((grow_env(), collapse_env())), :group, 3)
     @test boundaries(ch2) == (G, G, G)
 
     square2 = ChainStage(ch2.spec, boundaries(ch2))
     @test boundaries(square2) == (G, G, G)
-    @test all(c -> boundaries(c) == (L_x1, L_x1, L_x1), square2.buffer.stages[2].buffer.components)
+    factors = square2.buffer.stages[2].buffer.components
+    @test all(k -> boundaries(factors[k]) == ntuple(_ -> grow_axis(L_x1, :group, k:k), 3), 1:3)
     fill_refusal(square2, G)
 end
 

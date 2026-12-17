@@ -15,171 +15,24 @@ using ForwardDiff
 const HS = HouseholdStages
 
 include("device_walk.jl")
+include("stage_cases.jl")
 
 # A relocation that copies rather than crossing a device boundary.
 struct CopyTo end
 Adapt.adapt_storage(::CopyTo, x::AbstractArray) = copy(x)
 
-# --- battery: one case per declared relocation rule -----------------------
-
-# MarkovStage — DenseKernel over a MatrixField.
-function build_markov()
-    P      = [0.7 0.3; 0.3 0.7]
-    layout = GriddedLayout(:z => Discrete([0.5, 1.5]))
-    (MarkovStage(layout; axis = :z, transition_matrix = P), [1.0, 2.0], [0.4, 0.6], NamedTuple())
+# A second residency: an array wrapper with its own relocation rule, so the homogeneity check and the
+# device-aware constructors have two devices to tell apart without a GPU. It is only ever wrapped and
+# unwrapped here — nothing built on it is swept.
+struct FakeArray{T, N, A<:AbstractArray{T, N}} <: AbstractArray{T, N}
+    data :: A
 end
-
-# MarkovStage between layouts that DIFFER — the transition marginalizes `:z` away, so the stage's
-# start layout carries the axis at size 2 and its end layout at size 1. Everything else in the roster
-# is built through the one-layout sugar, which makes a stage's two layouts the same object; a
-# relocation that carried them across in the wrong order would then be indistinguishable from a
-# correct one. This is the case that tells them apart.
-function build_markov_marginalize()
-    start_layout = GriddedLayout(:z => Discrete([0.5, 1.5]))
-    end_layout   = GriddedLayout(:z => Discrete([0.0]))
-    stage = MarkovStage(start_layout, end_layout; axis = :z, transition_matrix = ones(2, 1))
-    (stage, [3.0], [0.4, 0.6], NamedTuple())
-end
-
-# LogitChoiceStage — LogitChoiceKernel (a contained DenseKernel + the two softmax buffers).
-function build_logit()
-    layout = GriddedLayout(:a => Discrete([1, 2]))
-    stage  = LogitChoiceStage(layout; axis = :a, cost_matrix = [0.0 0.5; 0.5 0.0], ε = 0.5)
-    (stage, [1.0, 2.0], [0.4, 0.6], NamedTuple())
-end
-
-# ArgmaxStage — ScatterKernel over a DestinationField, plus the reward face in `scratch.U`.
-function build_argmax()
-    layout = GriddedLayout(:k => Discrete([1, 2, 3, 4]))
-    reward = [i == j ? 0.0 : -1.0 for i in 1:4, j in 1:4]
-    stage  = ArgmaxStage(layout; reward = reward, axis = :k)
-    (stage, [0.4, 0.1, 0.9, 0.2], [0.1, 0.2, 0.3, 0.4], NamedTuple())
-end
-
-# ContinuousArgmaxStage — InterpKernel, a lowered closure source in scratch, the cache grid, and
-# the extension's lazily-seated `Ref{Any}` device slot.
-function build_continuous_argmax()
-    grid   = collect(range(0.0, 10.0; length = 21))
-    layout = GriddedLayout(:a => GriddedContinuous(grid))
-    stage  = ContinuousArgmaxStage(layout;
-        reward = (a, a_next) -> -0.5 * (a_next - (0.5 * a + 1.0))^2, axis = :a)
-    Λ = fill(1 / 21, 21)
-    (stage, [-0.05 * (g - 5.0)^2 for g in grid], Λ, NamedTuple())
-end
-
-# DeterministicContinuousStage — InterpKernel + an env-dependent destination ScalarField.
-function build_deterministic_continuous()
-    layout = GriddedLayout(
-        :wealth => GriddedContinuous([0.0, 1.0, 2.0, 3.0, 4.0]),
-        :income => Discrete([0.6, 1.0, 1.4]),
-    )
-    stage = DeterministicContinuousStage(layout;
-        destination = (; wealth, income, env) -> (1 + env.r) * wealth + env.w * income,
-        axis = :wealth)
-    Λ = fill(1 / 15, 5, 3)
-    (stage, reshape(Float64.(1:15), 5, 3), Λ, (r = 0.03, w = 1.0))
-end
-
-# UtilityStage — a dep-closure ScalarField (compact buffer, broadcast shape).
-function build_utility()
-    layout = GriddedLayout(
-        :wealth => GriddedContinuous([0.0, 1.0, 2.0]),
-        :income => Discrete([0.5, 1.0]),
-    )
-    stage = UtilityStage(layout; utility = (; wealth, env) -> wealth + env.bonus)
-    (stage, zeros(3, 2), fill(1 / 6, 3, 2), (bonus = 10.0,))
-end
-
-# UtilityStage with an env-resolved array payoff — the `ScalarField{Any}` re-inference path.
-function build_utility_fromenv()
-    layout = GriddedLayout(:wealth => GriddedContinuous([0.0, 1.0, 2.0]))
-    stage  = UtilityStage(layout; utility = FromEnv(:u))
-    (stage, zeros(3), fill(1 / 3, 3), (u = [0.5, 1.5, 2.5],))
-end
-
-# EntryStage — EntryKernel (a mutable `Any` slot) + the entry ScalarField.
-function build_entry()
-    layout = GriddedLayout(:x => Discrete([1, 2, 3]))
-    (EntryStage(layout; entry = [0.1, 0.2, 0.3]), zeros(3), [0.2, 0.5, 0.3], NamedTuple())
-end
-
-# EntryStage with an env-resolved array inflow — the second `ScalarField{Any}` path.
-function build_entry_fromenv()
-    layout = GriddedLayout(:x => Discrete([1, 2, 3]))
-    (EntryStage(layout; entry = FromEnv(:g)), zeros(3), [0.2, 0.5, 0.3], (g = [0.05, 0.05, 0.9],))
-end
-
-# TimeDiscountingStage — PointwiseScale over two `Ref{Any}` scales.
-function build_time_discounting()
-    layout = GriddedLayout(:z => Discrete([0.5, 1.5]))
-    (TimeDiscountingStage(layout; β = 0.96), [1.0, 2.0], [0.4, 0.6], NamedTuple())
-end
-
-# MixingStage — MixingKernel (two seated DenseKernels + the frozen θ* policy).
-function build_mixing()
-    K_A    = [0.9 0.1 0.0; 0.1 0.8 0.1; 0.0 0.1 0.9]
-    K_B    = [0.4 0.4 0.2; 0.3 0.4 0.3; 0.2 0.4 0.4]
-    layout = GriddedLayout(:x => Discrete([1.0, 2.0, 3.0]))
-    stage  = MixingStage(layout; axis = :x, K_A = K_A, K_B = K_B, cost_curvature = 2.0)
-    (stage, [4.0, 1.0, 2.0], [0.2, 0.5, 0.3], NamedTuple())
-end
-
-# MeanPreservingSpreadStage — MeanPreservingSpreadKernel + the plan's axis grid.
-function build_mean_preserving_spread()
-    xs     = collect(0.0:0.5:10.0)
-    layout = GriddedLayout(:x => GriddedContinuous(xs))
-    stage  = MeanPreservingSpreadStage(layout; axis = :x, θ_max = 2.0,
-                                       cost = (θ; env) -> env.λ * θ^2)
-    V_end  = @. 2.0 * exp(-(xs - 5.0)^2 / 4.0)
-    (stage, V_end, fill(1 / length(xs), length(xs)), (λ = 0.05,))
-end
-
-# GaussianLoadingStage — GaussianLoadingKernel + the plan's axis grid.
-function build_gaussian_loading()
-    ws     = collect(0.5:0.25:8.0)
-    layout = GriddedLayout(:wealth => GriddedContinuous(ws))
-    stage  = GaussianLoadingStage(layout; axis = :wealth, anchor = 1.02,
-                                  increment_mean = 0.03, increment_sd = 0.2,
-                                  cost = (θ; env) -> 0.01 * θ^2)
-    (stage, sqrt.(ws), fill(1 / length(ws), length(ws)), NamedTuple())
-end
-
-# ChainStage — a ChainStageBuffer of two leaves; the buffer owns no tensors of its own.
-function build_chain()
-    P      = [0.7 0.3; 0.3 0.7]
-    layout = GriddedLayout(:z => Discrete([0.5, 1.5]))
-    chain  = MarkovStage(layout; axis = :z, transition_matrix = P) ∘
-             TimeDiscountingStage(layout; β = 0.96)
-    (chain, [1.0, 2.0], [0.4, 0.6], NamedTuple())
-end
-
-# ProductStage — a ProductStageBuffer, the one combinator buffer owning fused V/Λ tensors.
-function build_product()
-    P      = [0.7 0.3; 0.3 0.7]
-    layout = GriddedLayout(:z => Discrete([0.5, 1.5]), :group => Discrete([1]))
-    s      = MarkovStage(layout; axis = :z, transition_matrix = P)
-    ps     = product(s, s; axis = :group)
-    (ps, reshape(collect(range(-1.0, 1.0; length = 4)), 2, 2), fill(0.25, 2, 2), NamedTuple())
-end
-
-const CASES = [
-    ("MarkovStage",                  build_markov),
-    ("MarkovStage (marginalizing)",   build_markov_marginalize),
-    ("LogitChoiceStage",             build_logit),
-    ("ArgmaxStage",                  build_argmax),
-    ("ContinuousArgmaxStage",        build_continuous_argmax),
-    ("DeterministicContinuousStage", build_deterministic_continuous),
-    ("UtilityStage",                 build_utility),
-    ("UtilityStage (FromEnv array)", build_utility_fromenv),
-    ("EntryStage",                   build_entry),
-    ("EntryStage (FromEnv array)",   build_entry_fromenv),
-    ("TimeDiscountingStage",         build_time_discounting),
-    ("MixingStage",                  build_mixing),
-    ("MeanPreservingSpreadStage",    build_mean_preserving_spread),
-    ("GaussianLoadingStage",         build_gaussian_loading),
-    ("ChainStage",                   build_chain),
-    ("ProductStage",                 build_product),
-]
+Base.size(x::FakeArray)               = size(x.data)
+Base.getindex(x::FakeArray, i...)     = getindex(x.data, i...)
+Base.setindex!(x::FakeArray, v, i...) = setindex!(x.data, v, i...)
+Base.similar(x::FakeArray, ::Type{T}, dims::Dims) where {T} = FakeArray(similar(x.data, T, dims))
+Adapt.adapt_storage(::Type{FakeArray}, x::AbstractArray) = FakeArray(x)
+Adapt.adapt_storage(::Type{FakeArray}, x::FakeArray)     = x
 
 # --- checks ---------------------------------------------------------------
 
@@ -238,22 +91,26 @@ end
 end
 
 @testset "to_device — closure captures and mutable slots" begin
-    # A lowered reward source is a closure: it is carried unchanged, so its captured axis grid
-    # stays host-resident and `fill_field!` keeps staging fibers across.
-    stage, V_end, Λ_start, env = build_continuous_argmax()
-    backward!(stage, copy(V_end), env)
+    # A pairwise reward that crosses into a kernel keeps its reserved `before`/`after` names and is
+    # carried unchanged; its plan grids relocate, so the device refill evaluates cellwise. An
+    # env-reading reward is what keeps refilling at all.
+    cgrid = collect(range(0.0, 10.0; length = 21))
+    stage = ContinuousArgmaxStage(GriddedLayout(:a => GriddedContinuous(cgrid));
+        reward = (; before, after, env) -> -0.5 * (after - (0.5 * before + env.t))^2, axis = :a)
+    backward!(stage, [-0.05 * (g - 5.0)^2 for g in cgrid], (t = 1.0,))
     moved = to_device(stage, CopyTo())
-    @test moved.scratch.src === stage.scratch.src
+    @test moved.scratch.U.source === stage.scratch.U.source
     @test moved.scratch.bestk !== stage.scratch.bestk          # walk buffer relocates like any array
 
-    # The two-sided scale lives in `Ref{Any}`s; the relocated stage gets its own, at the same
-    # declared element type, so an env rewrite on one is invisible to the other.
-    td, V, Λ, e = build_time_discounting()
-    backward!(td, copy(V), e)
-    mtd = to_device(td, CopyTo())
-    @test mtd.kernel !== td.kernel
-    @test mtd.kernel.a !== td.kernel.a
-    @test mtd.kernel.a isa Base.RefValue{Any}
+    # The two-sided scale's kernel holds its two fields; they relocate with it and resolve independently after.
+    pl   = PointwiseScaleStage(GriddedLayout(:z => Discrete([0.5, 1.5])); backward = FromEnv(:β), forward = 1)
+    backward!(pl, [1.0, 2.0], (β = 0.96,))
+    mpl  = to_device(pl, CopyTo())
+    @test HouseholdStages._scale(mpl.kernel) == 0.96                   # the seated kernel relocates
+    @test mpl.kernel.a.data == 0.96                                    # and so does the field's value
+    backward!(mpl, [1.0, 2.0], (β = 0.5,))
+    @test HouseholdStages._scale(mpl.kernel) == 0.5                    # resolving on the moved stage…
+    @test HouseholdStages._scale(pl.kernel) == 0.96                    # …leaves the host twin's as it was
 
     # `EntryKernel` is a mutable `Any` slot — the relocated stage owns its own.
     es, Ve, Λe, ee = build_entry()
@@ -279,7 +136,7 @@ end
         @testset "$name" begin
             moved  = to_device(stage, CopyTo())
             backward!(moved, zeros(3), env)
-            fields = [f for f in values(moved.cache) if f isa HS.ScalarField]
+            fields = [f for f in HS.fields(moved) if f isa HS.ScalarField]
             @test !isempty(fields)
             @test all(f -> f.data !== env.v, fields)     # relocated, not aliased to the env array
             @test all(f -> f.data == env.v, fields)
@@ -308,33 +165,75 @@ end
     @test moved.nums == payload.nums
 end
 
-@testset "to_device — a chain carries its moment menu" begin
-    # The menu survives the relocation and evaluates against a host-resident `Λ`; `compute_moments`
-    # against a genuinely device-resident `Λ` is out of reach (`OPEN_QUESTIONS.md`, 2026-07-30).
+@testset "to_device — a menu-bearing stage carries its menu and pairs where it lives" begin
+    # The moments are on the stage and are carried; the fields and value arrays relocate, and
+    # `moments` reads the paired values back as host values.
     P      = [0.5 0.5; 0.5 0.5]
     layout = GriddedLayout(
         :wealth => GriddedContinuous([1.0, 2.0, 3.0, 4.0]),
         :income => Discrete([0.5, 1.5]),
     )
-    chain = define_moments!(ChainStage((MarkovStage(layout; axis = :income, transition_matrix = P),));
-        avg_wealth = at_end(integrand = :wealth, reduce = sum),
-    )
+    chain = moments_at_end(MarkovStage(layout; axis = :income, transition_matrix = P); avg_wealth = :wealth)
+    Λ     = fill(1 / 8, 4, 2)
     backward!(chain, zeros(4, 2), NamedTuple())
-    Λ_end = copy(forward!(chain, fill(1 / 8, 4, 2)))
+    Λ_end = copy(forward!(chain, Λ))
+    compute_moments!(chain, Λ, NamedTuple())
 
     moved = to_device(chain, CopyTo())
-    @test haskey(moved.spec.moments, :avg_wealth)
+    @test moment_names(moved) === (:avg_wealth,)
+    @test moved.moments[:avg_wealth].value !== chain.moments[:avg_wealth].value
     backward!(moved, zeros(4, 2), NamedTuple())
-    Λ_moved = copy(forward!(moved, fill(1 / 8, 4, 2)))
-    @test compute_moments(moved, Λ_moved, NamedTuple()).avg_wealth ≈ 2.5 atol = 1e-12
+    Λ_moved = copy(forward!(moved, Λ))
+    compute_moments!(moved, Λ, NamedTuple())
+    @test moments(moved).avg_wealth ≈ 2.5 atol = 1e-12
+    @test moments(moved).avg_wealth == moments(chain).avg_wealth
     @test isequal(Λ_moved, Λ_end)
+end
+
+@testset "composition is homogeneous in residency, and a rebuild lands where its operand lives" begin
+    # R1: `∘` and `⊕` refuse operands on different devices, as they refuse operands of different
+    # eltype — a composite that straddled two would build and die at its first sweep. R11: every
+    # constructor builds from spec on the host, so a `product` over relocated operands and a lift of
+    # a relocated stage are put back where the operand lives.
+    L    = GriddedLayout(:group => Discrete([1]), :z => Discrete([0.5, 1.5]))
+    mk() = MarkovStage(L; axis = :z, transition_matrix = [0.7 0.3; 0.3 0.7])
+    moved() = to_device(mk(), FakeArray)
+    @test HS._stage_device(mk()) === Array && HS._stage_device(moved()) === FakeArray
+
+    @test_throws "must share one device" moved() ∘ mk()
+    @test_throws "must share one device" mk() ∘ moved()
+    @test_throws "must share one device" moved() ⊕ mk()
+
+    # Two operands on one device give a product on it — fused buffers included.
+    p = moved() ⊕ moved()
+    @test HS._stage_device(p) === FakeArray
+    @test p.buffer.V_fused isa FakeArray && p.buffer.Λ_fused isa FakeArray
+    @test all(c -> HS._stage_device(c) === FakeArray, components(p))
+
+    # A lift rebuilds from spec, and lands back on the operand's device. So do the other two
+    # rebuilds from spec, `with_precision` and `with_moments`, on a leaf, a chain and a product —
+    # each handing back a free stage, as a stage built from scratch is.
+    for build in (moved, () -> moved() ∘ moved(), () -> moved() ⊕ moved())
+        for lifted in (with_eltype(build(), Float64), with_precision(build(), Float32),
+                       with_moments(build(); U = at_end(:z)))
+            @test HS._stage_device(lifted) === FakeArray
+            tail = IdentityStage(HS.IdentityStageSpec(), start_layout(lifted), start_layout(lifted),
+                                 eltype(lifted))
+            @test lifted ∘ to_device(tail, FakeArray) isa ChainStage   # free, so it composes
+        end
+    end
+    @test HS._stage_device(with_eltype(mk(), Float64)) === Array
+    @test HS._stage_device(with_precision(mk(), Float32)) === Array
+    @test HS._stage_device(with_moments(mk(); U = at_end(:z))) === Array
+
+    # A stage that keeps its residency through `with_moments` still composes with one beside it.
+    @test HS._stage_device(moved() ∘ with_moments(moved(); U = at_end(:z))) === FakeArray
 end
 
 @testset "to_device — a mover function is rejected at the door" begin
     layout = GriddedLayout(:z => Discrete([0.5, 1.5]))
     stage  = MarkovStage(layout; axis = :z, transition_matrix = [0.7 0.3; 0.3 0.7])
     @test_throws ErrorException to_device(stage, x -> x)
-    @test_throws ErrorException lift_gpu(stage)
 end
 
 end # module DeviceMoveTest

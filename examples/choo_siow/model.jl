@@ -183,19 +183,16 @@ function choo_siow_household(p = params)
         ε           = p.ε,
     )
     dissolve = MarkovStage(layout; axis = :marital,
-                           transition_matrix = dissolution_matrix(p))
+                           transition_matrix = dissolution_matrix(p)')
 
     hh = flow ∘ discount ∘ choice ∘ dissolve
 
     # `marital` position 1 is `:single`; positions 2…K+1 are matched. The
     # integrands are plain indicator dep closures over the `:marital` axis.
     is_single(marital) = marital == :single
-    return define_moments!(hh;
-        single_share = at_end(integrand = (; marital) -> is_single(marital) ? 1.0 : 0.0,
-                              reduce = sum),
-        match_rate   = at_end(integrand = (; marital) -> is_single(marital) ? 0.0 : 1.0,
-                              reduce = sum),
-    )
+    return moments_at_end(hh;
+        single_share = (; marital) -> is_single(marital) ? 1.0 : 0.0,
+        match_rate   = (; marital) -> is_single(marital) ? 0.0 : 1.0)
 end
 
 
@@ -211,5 +208,5 @@ supply of partner types reshapes the stationary marriage market.
 """
 function choo_siow_env(n::AbstractVector, p = params)
     Π = match_payoff(n, p)
-    return (; cost_matrix = partner_cost_matrix(Π, p), n)
+    return (; cost_matrix = partner_cost_matrix(Π, p)', n)
 end

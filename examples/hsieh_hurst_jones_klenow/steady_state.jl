@@ -16,7 +16,7 @@ function hhjk_steady_state(p = params)
     env = hhjk_env(p)
     res = solve_steady_state_given_env!(hh, env)
     (; V, Λ, history) = res
-    moments = compute_moments(hh, Λ, env)
+    moments = res.moments
     return (; Λ, V, moments, env, history)
 end
 
@@ -30,8 +30,8 @@ if abspath(PROGRAM_FILE) == @__FILE__
     m = res.moments
     @printf "  VFI iters = %d, Λ iters = %d\n" res.history.vfi_iters res.history.lambda_iters
     @printf "  ΣΛ          = %.6f\n" sum(res.Λ)
-    println("  MISALLOCATION — occupation shares within each group (each group has mass 1/2):")
-    @printf "    skilled : advantaged = %.4f,  disadvantaged = %.4f\n" m.skilled_adv m.skilled_dis
-    @printf "    home    : advantaged = %.4f,  disadvantaged = %.4f\n" m.home_adv    m.home_dis
+    println("  MISALLOCATION — occupation shares within each group:")
+    @printf "    skilled : advantaged = %.4f,  disadvantaged = %.4f\n" m.skilled_adv / m.mass_adv m.skilled_dis / m.mass_dis
+    @printf "    home    : advantaged = %.4f,  disadvantaged = %.4f\n" m.home_adv / m.mass_adv    m.home_dis / m.mass_dis
     println("  (the wedge pushes the disadvantaged group OUT of the skilled occupation)")
 end

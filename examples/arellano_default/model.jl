@@ -184,11 +184,13 @@ end
 """
 Build the Arellano household block
 `IncomeShock ∘ DefaultChoice ∘ DebtReset ∘ Receipt ∘ Savings ∘ Readmission`, returning the
-`define_moments!`-wrapped chain plus the asset grid and the index of `a' = 0`. Library stages only:
-the ONE non-`examples/default` piece is the savings step, a raw `ArgmaxStage(:wealth)` whose reward
-closure builds the destination-and-income-priced `M[after, before]` (a plain closure, no reward
-struct) composed with `TimeDiscountingStage(β)` for the discount. The price schedule arrives via
-`env.q`. Moments: `mean_assets = ∫ a dΛ` and `excluded_rate = ∫ 1{status = excluded} dΛ`.
+chain with its moments attached, the asset grid and the index of `a' = 0`. Library stages only: the ONE non-`examples/default` piece is the savings step, a raw
+`ArgmaxStage(:wealth)` whose reward closure builds the destination-and-income-priced
+`M[after, before]` (a plain closure, no reward struct) composed with `TimeDiscountingStage(β)` for
+the discount. The price schedule arrives via `env.q`. Moments: `mean_assets = ∫ a dΛ` and
+`excluded_rate = ∫ 1{status = excluded} dΛ`. The `DefaultStage` carries the tabulated
+`default_choice` policy (the chosen status per cell) and the `default_mass` / `good_mass`
+`at_start` moments the driver's default rate is read from.
 """
 function arellano_household(p = arellano_params)
     y_grid, P_y = rouwenhorst(p.N_y, p.ρ_y, p.σ_y)
@@ -200,13 +202,18 @@ function arellano_household(p = arellano_params)
         :status => Discrete([1, 2]),               # 1 = good standing, 2 = excluded / in default
     )
 
-    shock = MarkovStage(layout; axis = :income, transition_matrix = P_y)
+    shock = MarkovStage(layout; axis = :income, transition_matrix = P_y')
 
     # DefaultChoice: good standing chooses repay (stay 1, score 0) or default (→2, score −χ); an
     # excluded agent is gated to stay excluded. The heavy punishment (output haircut, discharged
     # debt, multi-period spell) is carried by the following branches and the readmission stage.
-    excl_gate(before, after) = before == 1 ? true : after == 2
+    excl_gate(; before, after) = before == 1 ? true : after == 2
     default = DefaultStage(layout; default_penalty = p.χ, avail = excl_gate)
+    default = with_moments(default;
+        default_choice = policy((; status_next) -> status_next),
+        default_mass   = at_start((; status, status_next) ->
+                                      status == 1 && status_next == 2 ? 1.0 : 0.0),
+        good_mass      = at_start((; status) -> status == 1 ? 1.0 : 0.0))
 
     # DebtReset: an excluded / defaulting agent carries zero assets (debt discharged); a repayer
     # keeps `a`.
@@ -235,13 +242,12 @@ function arellano_household(p = arellano_params)
     # Readmission: an excluded agent (status 2) regains good standing w.p. ψ; a good-standing agent
     # stays good. The geometric exclusion spell is the persistent cost of default.
     readmit = MarkovStage(layout; axis = :status,
-        transition_matrix = [1.0 0.0; p.ψ (1 - p.ψ)])
+        transition_matrix = [1.0 0.0; p.ψ (1 - p.ψ)]')
 
     hh = shock ∘ default ∘ reset ∘ receipt ∘ savings ∘ readmit
-    hh = define_moments!(hh;
-        mean_assets   = at_end(integrand = :wealth, reduce = sum),
-        excluded_rate = at_end(integrand = (; status) -> status == 2 ? 1.0 : 0.0, reduce = sum),
-    )
+    hh = moments_at_end(hh;
+        mean_assets   = :wealth,
+        excluded_rate = (; status) -> status == 2 ? 1.0 : 0.0)
     return (; hh, grid = g, idx0, y_grid, P_y)
 end
 

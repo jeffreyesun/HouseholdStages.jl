@@ -24,8 +24,9 @@ each slice is its own independent stationary problem.
 
 ## `product` works with the STANDARD solver — no friction
 
-`define_moments!` wraps the product in a singleton `ChainStage`, so
-`solve_steady_state_given_env!(hh, env)` runs directly: VFI to a fixed point
+The block is the product itself, carrying the whole-population moment `A_mean`:
+the product fans the moment into every factor and reports their sum at the read,
+which pools across β-types. `solve_steady_state_given_env!(hh, env)` runs directly: VFI to a fixed point
 and Λ to stationarity on the fused `(N_w, n_ε, n_β)` tensor, each β-slice
 converging independently. Unlike the finite-horizon life-cycle product (which
 needs cross-age threading the block-diagonal form does not supply), discount
@@ -34,8 +35,8 @@ heterogeneity needs no cross-slice wiring, so **no custom driver is required**.
 ## Outer layer (example-side)
 
 Partial equilibrium: fixed `r` (set below `1/β_max − 1` so every type is
-stationary), `w`; single solve. Per-β wealth split is plain aggregation over
-the `:beta` slices of `Λ`.
+stationary), `w`; single solve. The per-β mass and wealth split rides the block's
+`:beta`-by moments.
 
 ## Run
 

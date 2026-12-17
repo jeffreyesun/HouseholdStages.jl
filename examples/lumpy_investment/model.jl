@@ -2,14 +2,14 @@
 # Lumpy / non-convex investment (Khan–Thomas 2008) — (S,s) on k  #
 ################################################################
 #
-# Household↔firm dictionary used here (§6 of EXAMPLES.md):
+# Household↔firm dictionary used here (firm readings in STAGES.md):
 #   wealth `b`        ↔ capital `k`                   (the operative continuous axis)
 #   income shock      ↔ productivity shock `z`        (MarkovStage)
-#   (S,s) durable buy ↔ lumpy / fixed-cost investment (keep/adjust ArgmaxStage, §5(i))
+#   (S,s) durable buy ↔ lumpy / fixed-cost investment (keep/adjust ArgmaxStage)
 #
 # A fixed adjustment cost makes investment LUMPY: a firm sits in an inaction band and
 # adjusts its capital level only when productivity has drifted far enough to justify the
-# cost. This is the §5(i) keep-vs-adjust shape — the SAME object as the (S,s) durable in
+# cost. This is the keep-vs-adjust shape — the SAME object as the (S,s) durable in
 # `examples/durable_housing`, read on the capital axis. The within-period firm block is
 # EXISTING library stages, in time order, with NO bespoke stage:
 #
@@ -98,9 +98,10 @@ end
 """
 Build the lumpy-investment firm block
 `MarkovStage(:z) ∘ UtilityStage(z·k^α − δ·k) ∘ ArgmaxStage(:k; (S,s) reward) ∘ TimeDiscountingStage(β)`,
-with mean capital, mean profit, and the adjustment frequency (fraction of firms moving
-their capital level) attached. The capital axis is DISCRETE so "keep" (k' = k) is an
-exact grid point. Four existing stages, no bespoke firm stage.
+with mean capital, mean profit, the adjustment frequency (fraction of firms moving
+their capital level), the `:k`/`:z` marginals and capital-by-productivity attached.
+The capital axis is DISCRETE so "keep" (k' = k) is an exact grid point. Four existing
+stages, no bespoke firm stage.
 """
 function lumpy_investment_firm(p = lumpy_investment_params)
     log_z, P_z = rouwenhorst(p.ρ_z, p.σ_z, p.N_z)
@@ -112,7 +113,7 @@ function lumpy_investment_firm(p = lumpy_investment_params)
         :z => Discrete(z_grid),
     )
 
-    shock  = MarkovStage(layout; axis = :z, transition_matrix = P_z)
+    shock  = MarkovStage(layout; axis = :z, transition_matrix = P_z')
     # Operating profit NET of the per-period Jorgensonian user cost (r+δ)·k of holding the level k.
     # Reads BOTH axes (k and z); the investment ArgmaxStage's reward sees only the (k', k) pair, so the
     # z-dependence MUST live in a separate UtilityStage — as in `examples/capital_investment`.
@@ -125,14 +126,22 @@ function lumpy_investment_firm(p = lumpy_investment_params)
     # (after, before) Matrix IS the normal ArgmaxStage reward parameterization; non-supermodular,
     # so the brute ArgmaxStage (not ContinuousArgmaxStage) is the right primitive.
     M = [jk == ik ? 0.0 : -p.F for jk in 1:p.N_k, ik in 1:p.N_k]        # M[after, before]
-    invest = ArgmaxStage(layout; reward = M, axis = :k) ∘
+    # The adjustment indicator reads the seated policy: mass entering the choice whose target
+    # k' differs from its origin k. Attached `at_start`, where the choice's own inflow is paired.
+    choice = with_moments(ArgmaxStage(layout; reward = M, axis = :k);
+        adjust = at_start((; cell) -> cell.destinations == cell.k ? 0.0 : 1.0))
+    invest = choice ∘
              TimeDiscountingStage(layout; β = 1 / (1 + p.r))
 
     firm = shock ∘ profit ∘ invest
-    return define_moments!(firm;
-        mean_k      = at_end(integrand = :k, reduce = sum),
-        mean_profit = at_end(integrand = (; k, z) -> z * k^p.α, reduce = sum),
-        mean_z      = at_end(integrand = :z, reduce = sum))
+    return with_moments(firm;
+        mass        = at_end(1.0),
+        mean_k      = at_end(:k),
+        mean_profit = at_end((; k, z) -> z * k^p.α),
+        mean_z      = at_end(:z),
+        mass_by_k   = at_end(1.0; by = :k),
+        mass_by_z   = at_end(1.0; by = :z),
+        k_by_z      = at_end(:k; by = :z))
 end
 
 

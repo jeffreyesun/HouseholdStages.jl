@@ -21,19 +21,20 @@ function taste_shock_steady_state(p = taste_shock_params; verbosity = 1)
     hh  = taste_shock_household(p)
     env = taste_shock_env(p)
     res = solve_steady_state_given_env!(hh, env)
-    m   = compute_moments(hh, res.Λ, env)
+    m   = res.moments
+    A_hightaste = m.A_hightaste / m.pop_hightaste
 
     if verbosity > 0
         @printf "Taste-shock self-insurance steady state (β = %.3f, σ = %.1f, r = %.4f)\n" p.β p.σ p.r
         @printf "  taste grid (flow shifts) = %s\n" string(p.taste_grid)
         @printf "  ΣΛ                       = %.6f\n" sum(res.Λ)
         @printf "  A_mean (buffer stock)    = %.4f\n" m.A_mean
-        @printf "  mean assets|high taste   = %.4f\n" m.A_hightaste
+        @printf "  mean assets|high taste   = %.4f\n" A_hightaste
         @printf "  VFI iters = %d, Λ iters = %d\n" res.history.vfi_iters res.history.lambda_iters
     end
 
     return (; r = p.r, V = res.V, Λ = res.Λ,
-              A_mean = m.A_mean, A_hightaste = m.A_hightaste, history = res.history)
+              A_mean = m.A_mean, A_hightaste, history = res.history)
 end
 
 

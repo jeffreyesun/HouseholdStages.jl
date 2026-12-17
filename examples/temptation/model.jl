@@ -26,7 +26,7 @@
 # real) WITHOUT distorting the savings policy that maximises `u(c) + w(c)` —
 # exactly the GP solution, and time-consistent.
 #
-# The catalog flags general temptation as ◐ because the temptation max ranges
+# General temptation is intricate because the temptation max ranges
 # over the SAME feasible set as the choice (a shared-feasible-set coupling).
 # That caveat DISSOLVES under monotone `w`: the max collapses to the single
 # corner `b' = b_min`, which is a closed form in the origin cash-on-hand, so
@@ -85,7 +85,8 @@ Build the moment-attached Gul–Pesendorfer temptation household block
 temptation utility the temptation peak is the closed-form corner
 `w(m − b_min)` (consume to the borrowing floor), constant in the savings
 choice, so it folds into ONE felicity closure as a value shift that does not
-distort policy. Attaches the aggregate-wealth moment `K_supplied = ∫ wealth dΛ`.
+distort policy. Attaches the aggregate-wealth moment `K_supplied = ∫ wealth dΛ`
+and the mass at the top wealth node `top_mass`.
 """
 function temptation_household(p = temptation_params)
     layout = GriddedLayout(
@@ -95,23 +96,27 @@ function temptation_household(p = temptation_params)
 
     b_min = p.w_min   # borrowing floor = grid floor; consume-everything corner
 
-    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y)
-    receipt = IncomeStage(layout)            # (1+r)·b + w·y  → cell.wealth = cash-on-hand m
-    savings = ConsumptionSavingsStage(layout;
-        β       = p.β,
-        # GP felicity: commitment u(c) + temptation λ·w(c) − temptation peak
-        # λ·w(m − b_min). The peak is constant in c (it depends only on the
-        # cell's cash-on-hand cell.wealth), so it shifts V without moving policy.
-        utility = (cell, c) ->
+    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y')
+    receipt = IncomeStage(layout)            # (1+r)·b + w·y  → wealth = cash-on-hand m
+    # GP felicity: commitment u(c) + temptation λ·w(c) − temptation peak λ·w(m − b_min).
+    # The pairwise reward is the consumption-savings payoff expanded so the peak can
+    # read this cell's cash-on-hand `before`; it is constant in c, shifting V without
+    # moving policy. Masking `c ≤ 0` with typemin comes first, as in the payoff itself.
+    savings = ContinuousArgmaxStage(layout; axis = :wealth,
+        reward = (; before, after) -> begin
+            c = before - after
+            c > 0 || return typemin(Float64)
             u_crra(c, Val(p.σ)) +
             p.λ * u_crra(c, Val(p.σ_t)) -
-            p.λ * u_crra(cell.wealth - b_min, Val(p.σ_t)),
-    )
+            p.λ * u_crra(before - b_min, Val(p.σ_t))
+        end) ∘
+        TimeDiscountingStage(layout; β = p.β)
 
-    hh = shock ∘ receipt ∘ savings
-    return define_moments!(hh;
-        K_supplied = at_end(integrand = :wealth, reduce = sum),
-    )
+    hh    = shock ∘ receipt ∘ savings
+    w_top = last(axis_grid(layout, :wealth))
+    return moments_at_end(hh;
+        K_supplied = :wealth,
+        top_mass   = (; wealth) -> wealth == w_top ? 1.0 : 0.0)
 end
 
 

@@ -5,8 +5,8 @@
 # The "negative" of rational inattention: a household that pays to ADD
 # dispersion to its next-period wealth — a deliberate mean-preserving spread —
 # rather than to sharpen it. This is the θ↑ ("diffuse") reading of
-# `MeanPreservingSpreadStage` flagged in EXAMPLES.md §7 (the one ◐ on the
-# opposites table). It realizes that sign-flip as a SHIPPED, SOLVED example
+# `MeanPreservingSpreadStage` (see STAGES.md). It realizes that reading as a
+# SHIPPED, SOLVED example
 # while staying a pure composition of existing library stages.
 #
 # The engine is the SAME value-function convexity that drives Vereshchagina–
@@ -19,14 +19,16 @@
 #
 # Why this is genuinely the dual, not a rebuild of two existing examples:
 #   • `risk_shifting` gambles via `GaussianLoadingStage` — a MULTIPLICATIVE risky
-#     SHARE, Gaussian rows at mean `a'·(R_f + θμ)` and sd `|a'|·θ·σ` over the
-#     `GaussianLoadingKernel`. Here the lever is `MeanPreservingSpreadStage` — an
-#     ADDITIVE Gaussian mean-preserving spread of `b'` (mean `b'`, sd θ) over
-#     the `MeanPreservingSpreadKernel` row. Same row family, different subspace.
+#     SHARE, Gaussian rows at mean `a'·(R_f + θμ)` and sd `|a'|·θ·σ` over
+#     `GaussianRowKernel`'s loading family. Here the lever is
+#     `MeanPreservingSpreadStage` — an ADDITIVE Gaussian mean-preserving spread of
+#     `b'` (mean `b'`, sd θ) over the same kernel's spread family. Same row family,
+#     different subspace.
 #   • `rational_inattention` / `mackowiak_wiederholt` use the SAME stage
 #     (`MeanPreservingSpreadStage`) but in the θ↓ "sharpen" reading: the dispersion
-#     is an unwanted byproduct of a noisy signal, θ = 0 is the perfect-attention
-#     benchmark, and θ* is interior only because of the borrowing constraint.
+#     is an unwanted byproduct of a noisy signal, θ = 0 is perfect attention, priced
+#     without bound by the mutual-information cost, and θ* is interior because
+#     precision is costly but valuable.
 #     Here θ↑ is the DELIBERATE choice — the household wants the spread for its
 #     own sake (convex-V option value), the opposite economic direction.
 #
@@ -63,7 +65,7 @@
 #
 # Literature: the convexity mechanism is Vereshchagina & Hopenhayn (AER 2009);
 # the deliberate-diffusion / experimentation reading is the θ↑ member of the
-# variance-RI family (Sims 2003 read in reverse) — see EXAMPLES.md §7.
+# variance-RI family (Sims 2003 read in reverse) — see `MeanPreservingSpreadStage` in STAGES.md.
 
 using HouseholdStages
 
@@ -99,12 +101,12 @@ const costly_diffusion_params = CostlyDiffusionParams()
 """
 Build the costly-diffusion household block
 `IncomeShock ∘ Receipt ∘ Savings ∘ Diffuse ∘ LimitedLiability`, with
-`mean_wealth = ∫ wealth dΛ` attached. Five existing stages, no bespoke
-household stage: the `Diffuse` leaf is a `MeanPreservingSpreadStage` choosing
-the continuous dispersion θ ∈ [0, θ_max] of a Gaussian mean-preserving spread on
-next-period wealth at the cost `c(θ) = λ·θ²`, and the `LimitedLiability` floor
-convexifies the continuation so that θ↑ (deliberate diffusion) is optimal near
-the floor.
+`mean_wealth = ∫ wealth dΛ` attached and the seated dispersion read as the
+`dispersion` policy. Five existing stages, no bespoke household stage: the
+`Diffuse` leaf is a `MeanPreservingSpreadStage` choosing the continuous
+dispersion θ ∈ [0, θ_max] of a Gaussian mean-preserving spread on next-period
+wealth at the cost `c(θ) = λ·θ²`, and the `LimitedLiability` floor convexifies
+the continuation so that θ↑ (deliberate diffusion) is optimal near the floor.
 """
 function costly_diffusion_household(p = costly_diffusion_params)
     layout = GriddedLayout(
@@ -112,17 +114,19 @@ function costly_diffusion_household(p = costly_diffusion_params)
         :income => Discrete(p.y_grid),
     )
 
-    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y)
+    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y')
     receipt = IncomeStage(layout)               # (1+r)·wealth + w·income; r defaults to 0 in env
     savings = ConsumptionSavingsStage(layout;
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)))
+        utility = (; c) -> u_crra(c, Val(p.σ)))
 
     # Deliberate diffusion: pick the continuous dispersion θ of a Gaussian
     # mean-preserving spread of b' at cost λ·θ². The floor below convexifies
     # V ⇒ θ↑ near it.
-    diffuse = MeanPreservingSpreadStage(layout; axis = :wealth, θ_max = p.θ_max,
-        cost = (θ; env) -> env.λ * θ^2)
+    diffuse = with_moments(
+        MeanPreservingSpreadStage(layout; axis = :wealth, θ_max = p.θ_max,
+            cost = (θ; env) -> env.λ * θ^2);
+        dispersion = policy((; cell) -> cell.θstar))
 
     # Limited liability: a bad spread draw cannot push wealth below a_floor.
     # This floor is the convexity engine that makes deliberate diffusion pay.
@@ -130,21 +134,8 @@ function costly_diffusion_household(p = costly_diffusion_params)
         wealth_post = (; wealth, env) -> max(wealth, env.a_floor))
 
     hh = shock ∘ receipt ∘ savings ∘ diffuse ∘ liability
-    return define_moments!(hh; mean_wealth = at_end(integrand = :wealth, reduce = sum))
+    return moments_at_end(hh; mean_wealth = :wealth)
 end
-
-"""
-The `MeanPreservingSpreadStage` (`Diffuse`) leaf of a built costly-diffusion
-block — its seated `policy` is the chosen dispersion θ*(x). Located by type
-rather than a hard index (the upstream `ConsumptionSavingsStage` expands to
-`argmax ∘ TimeDiscounting`, so the position is not fixed).
-"""
-function costly_diffusion_diffuse_stage(hh)
-    stages = hh.buffer.stages
-    idx = findfirst(s -> s isa MeanPreservingSpreadStage, stages)
-    return stages[idx]
-end
-
 
 # Exogenous environment (plain function, no AbstractBlock) #
 #----------------------------------------------------------#

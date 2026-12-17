@@ -17,15 +17,20 @@ The block is the Aiyagari spine. The **only** change is the savings felicity
 closure:
 
 ```julia
-utility = (cell, c; env) ->
-    u_crra(c, Val(σ)) + χ * u_crra(cell.wealth - c, Val(σ_w))
+savings = ContinuousArgmaxStage(layout; axis = :wealth,
+    reward = (; before, after) -> begin
+        c = before - after
+        c > 0 || return typemin(Float64)
+        u_crra(c, Val(σ)) + χ * u_crra(after, Val(σ_w))
+    end) ∘ TimeDiscountingStage(layout; β)
 ```
 
-`cell.wealth - c` is the chosen next-period wealth `b' = m - c` (post-receipt
+`after` is the chosen next-period wealth `b' = m - c` (post-receipt
 cash-on-hand minus consumption). The additive term `χ·u_crra(b', σ_w)` is the
 direct taste for wealth. `u_crra` masks `b' ≤ 0` (and `c ≤ 0`) to `-Inf`, so
-the corner is guarded automatically. No new stage, no extra `utility_axes`
-— wealth lives on the savings axis itself.
+the corner is guarded automatically. No new stage — the savings choice is a
+`ContinuousArgmaxStage ∘ TimeDiscountingStage` whose pairwise reward names the
+chosen holding directly.
 
 ## Stationarity
 

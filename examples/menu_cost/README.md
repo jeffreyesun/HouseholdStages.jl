@@ -70,8 +70,8 @@ julia --project=. examples/menu_cost/steady_state.jl
 
 `steady_state.jl` reports V finiteness, mass conservation, mean price / markup / profit, the spread of
 the price-marginal (a non-degenerate band), and the headline **frequency of price change** — the
-Nakamura–Steinsson moment, computed by re-deriving the keep/reset policy from the solved `V` over the
-post-shock, post-erosion population facing the choice.
+Nakamura–Steinsson moment, an `at_start` moment on the `Reset` stage that weights its seated keep-reset
+destinations by the post-shock, post-erosion population facing the choice.
 
 At the default parameters (`ε = 4`, `F = 0.025`, `π = 0.03`, `r = 0.04`):
 

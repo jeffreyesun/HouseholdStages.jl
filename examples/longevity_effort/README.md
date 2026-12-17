@@ -25,39 +25,45 @@ life left to protect) buy more survival. That is the value-of-life mechanism.
 ## The exact chain
 
 ```
-Survival ∘ Receipt ∘ ConsumptionSavings
+Survival ∘ Receipt ∘ ConsumptionSavings ∘ AdvanceAgeStage ∘ EntryStage
 ```
 
-(`∘` runs the **left** stage first, in time order.) State = `(:wealth, :alive)`
-with `:alive ∈ {:alive, :dead}`.
+(`∘` runs the **left** stage first, in time order.) State = `(:wealth, :alive,
+:age)` with `:alive ∈ {:alive, :dead}` and `:age ∈ 1…N_age`.
 
 | Stage | Library stage | Role |
 |---|---|---|
 | `Survival` | `RetentionStage(axis = :alive)` | `K_A = I` (stay alive), `K_B =` certain-death kernel (alive → dead w.p. 1, dead absorbing). The blended alive row is `[θ, 1−θ]`, so the retention weight `θ` **is** the survival probability, bought at convex utils effort cost `c(θ)=θ²/(2κ)`. |
 | `Receipt` | `WealthChangeStage` | `w ↦ (1+r)·w + y`: return on assets plus labour income. |
 | `ConsumptionSavings` | `ConsumptionSavingsStage` | picks next-period wealth; `c = x − w'`, flow `b̄ + u_crra(c)` while alive, **zero flow when dead** (`cell.alive == :dead`), which pins the death-state value at 0. |
+| `AdvanceAgeStage` | `AdvanceAgeStage` | ages every household; the oldest cohort leaves the population. |
+| `EntryStage` | `EntryStage` | injects the newborn cohort at age 1: alive at `w0`, mass one. |
 
 `RetentionStage` is exactly the `examples/insurance` `MixingStage` machinery, but
 the retention axis is `:alive` (survival) rather than `:wealth` (the asset stock).
-It is distinct from `examples/health`, where survival is a `CapitalInvestmentStage`
-on a health stock plus a health-dependent `MarkovStage` — there survival is bought
+It is distinct from `examples/health`, where survival is an investment block
+(`ArgmaxStage ∘ TimeDiscountingStage`) on a health stock plus a health-dependent `MarkovStage` — there survival is bought
 *indirectly* through a stock; here it is the *direct* retention choice.
 
-The two plain helper functions (`death_kernel`, and the dead-zeroing utility
-closure) build **data** fed to existing stages — no bespoke household stage, no
-new kernel/`backward!`. This obeys the §3 dogfooding rule that the household block
-is a pure `∘` chain of exported stages.
+The plain helper functions (`death_kernel`, `newborn_distribution`, and the
+dead-zeroing utility closure) build **data** fed to existing stages — no bespoke
+household stage, no new kernel/`backward!`. This obeys the §3 dogfooding rule that
+the household block is a pure `∘` chain of exported stages.
 
-## Why finite-horizon (life cycle), not stationary
+## Age as a state: the stationary solve is the finite-horizon solve
 
-Mortality leaks mass into the absorbing dead state with no birth source, so there
-is no nondegenerate stationary **alive**-mass (the `Λ' = K·Λ + M·g` mass-injection
-gap). The finite-horizon cohort sidesteps this honestly: a cohort born alive at
-`w0` decays along its chosen survival curve over the life cycle. Total grid mass is
-conserved (it accumulates in `dead`). The driver in `steady_state.jl` mirrors
-`examples/health/steady_state.jl`: backward-induct `V` over ages (terminal `V = 0`),
-then forward-push a point-mass cohort, capturing the seated survival policy at each
-age.
+Mortality leaks mass into the absorbing dead state, so a stationary distribution
+needs a birth source: `EntryStage` injects a newborn cohort alive at `w0` every
+period and `AdvanceAgeStage` ages every household, the oldest leaving at the top.
+The block's stationary `Λ` is then the life-cycle cross-section — one cohort at
+each age, decaying along its chosen survival curve, with total grid mass
+conserved (it accumulates in `dead`) — and its stationary `V` is the finite-horizon
+backward induction (death at the top of the age axis ends the recursion with zero
+continuation).
+
+`steady_state.jl` calls the exported `solve_steady_state_given_env!`. The driver
+reads the age profiles off the block's `by = :age` moments and the seated
+survival-effort policy as a `policy` tabulated on the `RetentionStage` leaf.
 
 ## Fidelity caveat — utils cost, NOT a budget drain
 
@@ -69,7 +75,7 @@ survival **only through the continuation value of being alive** (richer ⇒ high
 
 The resource-cost version — medical expenditure paid out of cash-on-hand, which
 *does* trade off against consumption — is **not expressible by `RetentionStage`**.
-That requires a `CapitalInvestmentStage` on a health/survival stock with a
+That requires an investment block (`ArgmaxStage ∘ TimeDiscountingStage`) on a health/survival stock with a
 convex resource cost on gross investment (see `examples/health`). The two readings
 are economically different (utils effort vs. resource spending); this example is
 the utils-effort reading, stated honestly.

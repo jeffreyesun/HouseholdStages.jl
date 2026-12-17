@@ -1,6 +1,6 @@
 # (S,s) inventory management (Khan–Thomas 2007; Kahn–McConnell–Pérez-Quirós 2002)
 
-A firm is an **agent block** under the §6 household↔firm dictionary. This example reads
+A firm is an **agent block**, read through the firm readings in `STAGES.md`. This example reads
 the (S,s) inaction-band shape on an **inventory** axis — the same keep/adjust object as the
 (S,s) durable in `examples/durable_housing` and the (S,s) capital in `examples/lumpy_investment`,
 with ONE structural addition: between periods the stock is not inert, it **depletes** as sales

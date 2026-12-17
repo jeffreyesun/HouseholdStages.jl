@@ -9,12 +9,12 @@
 # or ADOPT (pay a fixed cost `F` and reset the vintage to the newest level
 # `v_top`). Adopting is worthwhile only once the gain — higher output net of the
 # fixed cost — turns positive, i.e. once the vintage has decayed far enough.
-# This is the §5(i) **regenerative stopping** problem: the state regenerates to a
+# This is the **regenerative stopping** problem: the state regenerates to a
 # fixed point (the top vintage) at a cost, the classic Rust (1987) bus-engine
 # replacement / Cooper–Haltiwanger capital-replacement structure, here embedded
 # in an income-fluctuations consumption-savings household.
 #
-# The point of the example, as with every §5 model: the entire within-period
+# The point of the example, as with every example: the entire within-period
 # block is a `∘`-composition of EXISTING library stages — no bespoke stage.
 #
 # THE COUPLING. The adopt choice must move TWO axes at once: it resets the
@@ -112,7 +112,8 @@ Build the vintage-replacement block
 via the auxiliary-choice-axis pattern (eight existing stages, no bespoke stage). The keep/adopt
 decision rides a transient `:adopt_choice` axis so downstream stages reset the vintage AND charge
 the fixed cost to adopters only. Moments attached: `mean_vintage = ∫ v dΛ` and `top_share`
-(`∫ 1{v = v_top} dΛ`); the per-period adoption rate is read off the `Choose` policy in the driver.
+(`∫ 1{v = v_top} dΛ`) on the end-of-period measure, and the per-period `adopt_rate` on the measure
+entering `SetVintage`.
 """
 function vintage_replacement_household(p = vintage_replacement_params)
     v_top = p.v_grid[end]
@@ -121,31 +122,33 @@ function vintage_replacement_household(p = vintage_replacement_params)
                  :income  => Discrete(p.y_grid))
     # Pre-/post-choice stages see `:adopt_choice` as a SINGLETON; the choice block sees it FULL
     # ({1 = keep, 2 = adopt}). `Choose` grows 1→2, `Forget` collapses 2→1.
-    block = GriddedLayout(axes_base..., :adopt_choice => Discrete([1]))
+    layout = GriddedLayout(axes_base..., :adopt_choice => Discrete([1]))
     full  = GriddedLayout(axes_base..., :adopt_choice => Discrete([1, 2]))
 
-    shock = MarkovStage(block; axis = :income, transition_matrix = p.P_y)
+    shock = MarkovStage(layout; axis = :income, transition_matrix = p.P_y')
     # Reward 0: the argmax just picks the higher of the two continuations (keep vs adopt).
-    choose = ArgmaxStage(block, full; axis = :adopt_choice, reward = zeros(2, 1))
-    setvintage = WealthChangeStage(full; axis = :vintage,                       # adopt → reset to v_top
-        wealth_post = (; vintage, adopt_choice) -> adopt_choice == 2 ? v_top : vintage)
+    choose = ArgmaxStage(layout, full; axis = :adopt_choice, reward = zeros(2, 1))
+    # SetVintage also emits the per-period adoption RATE as an `at_start` moment: the mass entering
+    # the period on the adopt choice. It reads the choice coordinate, not the post-choice vintage.
+    setvintage = with_moments(WealthChangeStage(full; axis = :vintage,          # adopt → reset to v_top
+        wealth_post = (; vintage, adopt_choice) -> adopt_choice == 2 ? v_top : vintage);
+        adopt_rate = at_start((; adopt_choice) -> adopt_choice == 2 ? 1.0 : 0.0))
     receipt = WealthChangeStage(full; axis = :wealth,                           # cash-on-hand on post-adoption vintage
         wealth_post = (; wealth, income, vintage, env) -> (1 + env.r) * wealth + env.w * income + env.θ * vintage)
     paycost = WealthChangeStage(full; axis = :wealth,                           # adopters pay the fixed cost F
         wealth_post = (; wealth, adopt_choice, env) -> adopt_choice == 2 ? wealth - env.F : wealth)
     forget = ForgetfulSumStage(full; axis = :adopt_choice)
-    savings = ConsumptionSavingsStage(block;
+    savings = ConsumptionSavingsStage(layout;
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)),                        # defaults: (; axis = :wealth)
+        utility = (; c) -> u_crra(c, Val(p.σ)),                        # defaults: (; axis = :wealth)
     )
-    depreciate = MarkovStage(block; axis = :vintage,
-        transition_matrix = vintage_depreciation_matrix(p))
+    depreciate = MarkovStage(layout; axis = :vintage,
+        transition_matrix = vintage_depreciation_matrix(p)')
 
     hh = shock ∘ choose ∘ setvintage ∘ receipt ∘ paycost ∘ forget ∘ savings ∘ depreciate
-    return define_moments!(hh;
-        mean_vintage = at_end(integrand = :vintage, reduce = sum),
-        top_share    = at_end(integrand = (; vintage) -> vintage == v_top ? 1.0 : 0.0,
-                              reduce = sum))
+    return moments_at_end(hh;
+        mean_vintage = :vintage,
+        top_share    = (; vintage) -> vintage == v_top ? 1.0 : 0.0)
 end
 
 

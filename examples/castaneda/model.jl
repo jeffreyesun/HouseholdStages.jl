@@ -7,11 +7,11 @@
 # OLG age structure with RETIREMENT and STOCHASTIC DEATH, and NEWBORNS who
 # inherit the ACCIDENTAL BEQUESTS of the deceased.
 #
-# The within-period BLOCK is a straight `∘`-composition of FOUR EXISTING
+# The within-period BLOCK is a straight `∘`-composition of FIVE EXISTING
 # exported stages — no bespoke stage:
 #
 #     MarkovStage(:earnings) ∘ MarkovStage(:age, sub-stochastic)
-#                            ∘ IncomeStage ∘ ConsumptionSavingsStage
+#                            ∘ IncomeStage ∘ ConsumptionSavingsStage ∘ EntryStage
 #
 #   * `MarkovStage(:earnings)`  — the persistent idiosyncratic earnings draw.
 #   * `MarkovStage(:age)` with a SUB-STOCHASTIC age matrix — deterministic
@@ -25,15 +25,16 @@
 #     for workers and a flat `pension` for retirees (retirement read off the
 #     `age` coordinate inside the receipt closure).
 #   * `ConsumptionSavingsStage` — choose next-period wealth; CRRA felicity.
+#   * `EntryStage` — the newborn inflow, read from `env.newborn` with `FromEnv`
+#     so one block serves every pass of the demographics loop.
 #
-# What is CUSTOM example-side code (expected, required, NOT a violation): the
-# DEMOGRAPHICS OUTER LOOP in `steady_state.jl` — the newborn inflow, the
-# accidental-bequest transfer to newborns, and the death renormalization that
-# keeps `ΣΛ = 1`. The block's `MarkovStage(:age)` deletes the deceased; the
-# driver re-injects an equal newborn mass at age 1, carrying the deceased's
-# wealth as bequests. That cohort-iteration loop is the part no single stage
-# expresses, and it is rolled by hand exactly as the life_cycle example rolls
-# its finite-horizon sweep.
+# What is example-side (and allowed): the DEMOGRAPHICS OUTER LOOP in
+# `steady_state.jl` — the generation-level iteration that keeps `ΣΛ = 1`. The
+# block's `MarkovStage(:age)` deletes the deceased without recording them, so
+# the age step carries the `bequest_w` `at_start` moment: the wealth marginal
+# of the mass the survival hazard removes. The driver turns that marginal into
+# the newborn inflow the chain's `EntryStage` reads, and iterates on it — the
+# newborn inflow depends on the distribution it helps determine.
 
 using HouseholdStages
 
@@ -115,11 +116,14 @@ end
 """
 Build the moment-attached Castañeda household BLOCK
 `MarkovStage(:earnings) ∘ MarkovStage(:age, sub-stochastic) ∘ IncomeStage
-∘ ConsumptionSavingsStage` over the `(wealth, earnings, age)` layout. The age
-Markov is the survival-hazard matrix from `age_transition`; the receipt
+∘ ConsumptionSavingsStage ∘ EntryStage` over the `(wealth, earnings, age)` layout. The
+age Markov is the survival-hazard matrix from `age_transition`; the receipt
 closure pays `pension` to retirees (`age ≥ retire_age`) and `w·earnings` to
-workers. Attaches the aggregate-wealth moment `K_supplied = ∫ wealth dΛ`.
-The death/newborn/bequest demographics live in the driver, not the block.
+workers. Attaches, at the block's start boundary, the aggregate-wealth moment
+`K_supplied = ∫ wealth dΛ` and the age moments `age_mass` and `age_wealth_sum`;
+at the age step, the `bequest_w` moment: the wealth marginal of the mass the
+survival hazard removes. The `EntryStage` adds the newborn inflow `env.newborn`;
+the driver's outer loop sets it from `bequest_w`.
 """
 function castaneda_household(p = castaneda_params)
     layout = GriddedLayout(
@@ -128,23 +132,31 @@ function castaneda_household(p = castaneda_params)
         :age      => Discrete(collect(1.0:p.N_age)),
     )
 
-    earn_shock = MarkovStage(layout; axis = :earnings, transition_matrix = p.P_e)
-    aging      = MarkovStage(layout; axis = :age, transition_matrix = age_transition(p))
-    receipt    = IncomeStage(layout;
+    earn_shock = MarkovStage(layout; axis = :earnings, transition_matrix = p.P_e')
+    # The bequest leg: the wealth marginal of the mass the survival hazard removes — retirees
+    # failing the survival draw plus the whole max-age cohort — read off the population
+    # entering the age step as an `at_start` moment paired with exactly that inflow.
+    aging = with_moments(MarkovStage(layout; axis = :age, transition_matrix = age_transition(p)');
+        bequest_w = at_start(
+            (; age) -> age < p.retire_age ? 0.0 : age < p.N_age ? 1 - p.surv_ret : 1.0;
+            by = :wealth))
+    receipt = IncomeStage(layout;
         # Cash-on-hand: gross interest plus labor income. Retirees (age ≥
         # retire_age) get the flat pension; workers get w·earnings.
         wealth_post = (; wealth, earnings, age, env) ->
             (1 + env.r) * wealth + (age ≥ env.retire_age ? env.pension : env.w * earnings),
     )
-    savings    = ConsumptionSavingsStage(layout;
+    savings = ConsumptionSavingsStage(layout;
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)),
+        utility = (; c) -> u_crra(c, Val(p.σ)),
     )
+    entry = EntryStage(layout; entry = FromEnv(:newborn))
 
-    hh = earn_shock ∘ aging ∘ receipt ∘ savings
-    return define_moments!(hh;
-        K_supplied = at_end(integrand = :wealth, reduce = sum),
-    )
+    hh = earn_shock ∘ aging ∘ receipt ∘ savings ∘ entry
+    return with_moments(hh;
+        K_supplied     = at_start(:wealth),
+        age_mass       = at_start(1.0; by = :age),
+        age_wealth_sum = at_start(:wealth; by = :age))
 end
 
 
@@ -154,7 +166,9 @@ end
 """
 Env for the Castañeda block: fixed real return `r`, wage `w`, retirement
 threshold `retire_age`, and flat `pension`. The receipt closure reads
-`retire_age`/`pension`/`w`; the savings stage reads nothing extra.
+`retire_age`/`pension`/`w`; the savings stage reads nothing extra. The driver
+merges the layout-shaped newborn inflow under `:newborn`, which the chain's
+`EntryStage` reads.
 """
 castaneda_env(p = castaneda_params) =
     (; r = p.r, w = p.w, retire_age = p.retire_age, pension = p.pension)

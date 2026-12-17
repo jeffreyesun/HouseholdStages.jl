@@ -6,42 +6,28 @@
 # V/Λ fixed-point solve at the given env. The whole within-period problem — the
 # keep/replace choice AND the regeneration — is library stages only; see `model.jl`.
 #
-# The replacement RATE is not an `at_end` moment: the `:decision` axis is transient
-# and gone by block end, so the stationary `Λ` is a pure mileage distribution (over
-# the post-reset boundary mileage `x⁻`). We reconstruct the per-mileage replacement
-# probability `π(replace | x)` from the converged `(V, Λ)` in the driver (plain
-# closures, no reaching into the block), the same softmax the logit stage applies:
-#
-#   v(x,keep)    = −c(x)        + β·EV(x),
-#   v(x,replace) = −(RC + c(0)) + β·EV(0),
-#   π(replace|x) = logistic( (v(x,replace) − v(x,keep)) / ε ),
-#
-# with `EV = V` the stationary boundary value. The manager acts on the mileage AFTER
-# deterioration, so the choice-time distribution is `Λ` pushed through the
-# deterioration matrix, `Λ_choice = Tᵀ·Λ`, and the aggregate replacement rate is
-# `Σ_x Λ_choice(x)·π(replace|x)`.
+# The replacement RATE is read off the block's own choice-leaf moments: the
+# logit stage routes the choice-time mass between keep and replace, and the
+# moments report the mass it sends to each decision by mileage (`replace_mass`,
+# `choice_mass`) and the choice-time mean mileage. The decision-time
+# distribution is the one the leading deterioration `MarkovStage` hands the
+# choice stage, so no transition is re-pushed by hand.
 
 include("model.jl")
 
 using Printf
 
 """
-Reconstruct the per-mileage replacement probability `π(replace | x)` and the aggregate replacement rate
-from the converged stationary value `V` and mileage distribution `Λ`, using the SAME EV-logit softmax the
-`LogitChoiceStage` applies internally. Pure driver-side arithmetic (no block internals): forms the two
-choice-specific values via the deterioration expectation `T·V`, then a numerically stable two-option
-softmax. Returns `(; π_replace, replacement_rate)`.
+Read the per-mileage replacement probability `π(replace | x)` and the aggregate replacement rate from
+the block's choice-leaf moments: `replace_mass` is the choice-time mass the logit routes to replace,
+`choice_mass` the choice-time mass at each mileage, so their ratio is the conditional probability and
+their total is the aggregate rate. Returns `(; π_replace, mean_operating_mileage, replacement_rate)`.
 """
-function replacement_probabilities(p::RustParams, V::AbstractVector, Λ::AbstractVector)
-    xgrid     = collect(range(0.0, p.x_max; length = p.N_x))
-    T         = deterioration_matrix(p)
-    v_keep    = -opcost.(xgrid, Ref(p)) .+ p.β .* V          # −c(x) + β·EV(x)
-    v_replace = -(p.RC + opcost(0.0, p)) + p.β * V[1]        # −(RC+c(0)) + β·EV(0)   (scalar)
-    π_replace = @. 1.0 / (1.0 + exp((v_keep - v_replace) / p.ε))  # logistic(Δ/ε), stable for these magnitudes
-    Λ_choice  = T' * Λ                                       # mileage distribution at decision time (post-deterioration)
-    return (; π_replace, Λ_choice,
-              mean_operating_mileage = sum(Λ_choice .* xgrid),
-              replacement_rate       = sum(Λ_choice .* π_replace))
+function replacement_probabilities(m)
+    π_replace = [c > 0 ? r / c : NaN for (r, c) in zip(m.replace_mass, m.choice_mass)]
+    return (; π_replace,
+              mean_operating_mileage = m.choice_mileage,
+              replacement_rate       = sum(m.replace_mass))
 end
 
 """
@@ -53,11 +39,11 @@ function rust_steady_state(p = rust_params; verbosity = 1)
     hh  = rust_household(p)
     env = rust_env(p)
     res = solve_steady_state_given_env!(hh, env)
-    m   = compute_moments(hh, res.Λ, env)
+    m   = res.moments
 
     V = vec(res.V)                                           # (mileage, decision=1) → mileage
     Λ = vec(res.Λ)
-    rp = replacement_probabilities(p, V, Λ)
+    rp = replacement_probabilities(m)
     xgrid = collect(range(0.0, p.x_max; length = p.N_x))
     i_half = findfirst(>=(0.5), rp.π_replace)                # first mileage with π(replace) ≥ 1/2
     x_half = i_half === nothing ? NaN : xgrid[i_half]

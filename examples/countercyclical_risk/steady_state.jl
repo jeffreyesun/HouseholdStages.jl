@@ -24,7 +24,7 @@ function countercyclical_steady_state(z::Symbol, p = countercyclical_params;
                                       hh = countercyclical_household(p), verbosity = 1)
     env = countercyclical_env(z, p)
     res = solve_steady_state_given_env!(hh, env)
-    m   = compute_moments(hh, res.Λ, env)
+    m   = res.moments
 
     if verbosity > 0
         @printf "  z = %-10s : ΣΛ = %.6f, A_mean = %.4f  (VFI %d, Λ %d)\n" string(z) sum(res.Λ) m.A_mean res.history.vfi_iters res.history.lambda_iters

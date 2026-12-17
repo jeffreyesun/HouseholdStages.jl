@@ -2,7 +2,7 @@
 
 A firm accumulating an intangible **knowledge stock** via R&D, subject to a
 **convex R&D cost** and a stochastic demand/productivity shifter. A textbook
-smooth-investment example in the §1 stock-investment family. The within-period firm
+smooth-investment example of convex-cost stock accumulation. The within-period firm
 block is built from **existing library stages only** — no bespoke stage is rolled.
 
 ## Firm block (existing stages only)
@@ -14,15 +14,15 @@ demand/productivity shifter (AR(1)-in-logs, Rouwenhorst-discretized to `N_s` sta
 |---|---|---|
 | `shock` | `MarkovStage(:shock)` | The demand/productivity shifter transitions (persistent AR(1) in logs). |
 | `revenue` | `UtilityStage(shock·knowledge^η)` | Adds flow revenue `shock·knowledge^η` to the value. Closure `(; knowledge, shock) -> shock·knowledge^η` reads **both** axes. |
-| `do_rnd` | `CapitalInvestmentStage(:knowledge)` | From `knowledge` pick next stock `knowledge'`; pay a convex cost `c_rnd·i^{1/γ}` on **gross** R&D `i = knowledge' − (1−δ_z)knowledge` (`γ<1` ⇒ exponent `1/γ>1`); discount by `β`. Production set to 0 (revenue lives in `UtilityStage`). |
+| `do_rnd` | `ArgmaxStage(:knowledge) ∘ TimeDiscountingStage` | From `knowledge` pick next stock `knowledge'`; pairwise reward `−c_rnd·i^{1/γ}` on **gross** R&D `i = knowledge' − (1−δ_z)knowledge` (`γ<1` ⇒ exponent `1/γ>1`); discount by `β`. Production set to 0 (revenue lives in `UtilityStage`). |
 
 Block: **`shock ∘ revenue ∘ do_rnd`** (`∘` runs the left stage first). Moments:
 `mean_knowledge`, `mean_revenue`, `mean_shock`.
 
 ## The design point: why revenue lives in a separate `UtilityStage`
 
-`CapitalInvestmentStage`'s `production`/`effort_cost` closures are `(value; env)` — they see
-**only** the operative axis (`knowledge`) and `env`, never a second state axis. So
+The R&D reward is a `(; before, after[, env])` pairwise closure — it sees
+**only** the operative axis values and `env`, never a second state axis. So
 the `shock` dependence of revenue **cannot** enter the R&D stage's own reward. The
 clean compositional route puts the shock-dependent flow in a separate `UtilityStage`
 whose closure `(; knowledge, shock) -> shock·knowledge^η` reads both axes, leaving
@@ -38,7 +38,7 @@ undepreciated knowledge would be costless to hold forever and the firm would
 accumulate without bound. Knowledge depreciation `δ_z` makes maintaining the stock
 costly each period (holding `knowledge` needs gross R&D `δ_z·knowledge` at cost
 `c_rnd(δ_z·knowledge)^{1/γ}`), so for `1/γ > η` the per-period payoff is eventually
-decreasing and the optimum is finite. `CapitalInvestmentStage` carries `δ_z` in its
+decreasing and the optimum is finite. The reward carries `δ_z` in its
 gross-investment definition. The convex reward is supermodular in
 `(knowledge', knowledge)`, so the optimal policy is monotone — though the stage
 does not lean on that, solving by brute per-column max.

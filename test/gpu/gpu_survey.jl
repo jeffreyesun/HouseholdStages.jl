@@ -10,8 +10,12 @@
 # production `to_device(stage, CuArray)` (src/lifts/gpu.jl), which carries the
 # spec and layout unchanged and rebuilds the kernel, scratch and cache with
 # their isbits-eltype arrays on the device. Non-isbits arrays (a Symbol-celled
-# cell_array) and closure captures stay host-side. Inputs (V_end / Λ_start) are
-# passed as device arrays.
+# cell_array) and closure captures stay host-side. A matrix field refills itself
+# from its source: the plan and bulk arms fill where the array lives, and only
+# the face arm assembles each fiber on the host and stages it across; a scalar
+# dep closure is evaluated where its buffer lives, by a fiber op over dep grids
+# carried on that same backing. Inputs (V_end / Λ_start) are passed as device
+# arrays.
 
 using HouseholdStages
 using CUDA
@@ -336,7 +340,7 @@ function run_survey()
             :income => Discrete([0.6, 1.0, 1.4]),
         )
         stage = ConsumptionSavingsStage(layout; β = 0.96,
-            utility = (cell, c; env) -> log(c),
+            utility = (; c) -> log(c),
             axis = :wealth)
         V_end = [0.1 * w + 0.05 * y for w in 1:n_w, y in 1:3]
         Λ = rand(n_w, 3); Λ ./= sum(Λ)
@@ -454,10 +458,37 @@ function write_markdown(path, gpu_name)
            so the owning stage (ArgmaxStage) assembles its payoff host-side
            and copies only the numeric result across.
         2. **Spec and layout.** Carried unchanged: both are host-side
-           configuration read at construction and by the host-side fills, and
-           a spec's closures are evaluated on the host with their fibers staged
-           across by `fill_field!`.
+           configuration read at construction. Where a spec's closures run then
+           depends on which field they feed. A field refills itself from its
+           source: a cellwise fill broadcasts the source over the field's own
+           grids where the array lives, with `env` put there through the
+           adaptor the field records, and only a block-valued source assembles
+           each block on the host and stages it across.
         3. **Inputs.** `V_end` / `Λ_start` are passed as device arrays.
+        """)
+        println(io, "## What makes a scalar source device-eligible")
+        println(io)
+        println(io, """
+        A dep closure fills where its buffer lives when everything the kernel
+        needs crosses into it by value:
+
+        - **its own captures are isbits** — a closure capturing an array stays on
+          the host, relocation deliberately not descending into a function;
+        - **the arrays `env` holds have isbits eltype**, recursively through
+          nested `NamedTuple`s — those relocate with the field, so they arrive on
+          the buffer's backing;
+        - **its dep axes have isbits levels** — a `Symbol` axis has no device
+          form.
+
+        The asymmetry comes down to one rule: **`env` may carry arrays, a
+        closure's captures may not.**
+
+        A source failing any of the three is correct through a scalar loop on the
+        host, staged across to the buffer; it warns once per buffer, naming the
+        closure's `file:line`. The condition is necessary and not sufficient: a
+        closure reading a module-level array it never captures passes it and is
+        refused by the device compiler, which the fill reports as an error naming
+        the closure rather than as an `InvalidIRError`.
         """)
     end
     return path
@@ -473,7 +504,7 @@ if abspath(PROGRAM_FILE) == @__FILE__
     run_survey()
     print_matrix()
     md = get(ENV, "GPU_SURVEY_MD",
-             joinpath(@__DIR__, "..", "..", "..", "GPU_SURVEY.md"))
+             joinpath(@__DIR__, "..", "..", "GPU_SURVEY.md"))
     write_markdown(md, gpu_name)
     println("\nWrote ", abspath(md))
 end

@@ -21,7 +21,7 @@ function borrowing_constraint_steady_state(a_min::Real, p = borrowing_constraint
     hh  = borrowing_constraint_household(a_min, p)
     env = borrowing_constraint_env(p)
     res = solve_steady_state_given_env!(hh, env)
-    m   = compute_moments(hh, res.Λ, env)
+    m   = res.moments
 
     if verbosity > 0
         @printf "  a_min = %+.3f : ΣΛ = %.6f, A_mean = %+.4f, frac borrowing = %.4f, frac at floor = %.4f, VFI = %d\n" a_min sum(res.Λ) m.A_mean m.frac_borrowing m.frac_constrained res.history.vfi_iters

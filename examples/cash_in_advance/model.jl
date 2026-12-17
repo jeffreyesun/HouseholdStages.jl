@@ -11,18 +11,19 @@
 # The within-period BLOCK is the Aiyagari spine — three EXISTING exported
 # stages, no bespoke stage:
 #
-#     IncomeShock ∘ IncomeReceipt ∘ ConsumptionSavingsStage
+#     IncomeShock ∘ IncomeReceipt ∘ (ContinuousArgmaxStage ∘ TimeDiscountingStage)
 #
-# (`MarkovStage(:income) ∘ IncomeStage ∘ ConsumptionSavingsStage`.) The CIA
-# constraint is imposed INSIDE the `ConsumptionSavingsStage` utility closure
-# by masking infeasible consumption with `-Inf`:
+# (`MarkovStage(:income) ∘ IncomeStage ∘` the consumption-savings choice written as a
+# pairwise reward on its two grids.) The CIA constraint is imposed INSIDE the
+# savings argmax's pairwise reward by masking infeasible consumption with `-Inf`:
 #
-#     utility = (cell, c; env) -> c > cell.wealth/env.P ? -Inf : u_crra(c, σ)
+#     reward = (; before, after, income, env) -> (c = before − after; c > m/env.P ? -Inf : u_crra(c, σ))
 #
-# `cell.wealth` is the money carried in (the savings-axis start coordinate),
-# so `cell.wealth / env.P` is real money on hand and the mask enforces the
-# Clower constraint exactly. Returning `-Inf` from the closure is the same
-# masking mechanism the stage uses internally for `c ≤ 0`, and it lives
+# `before` is cash on hand after receipt (the savings-axis start coordinate),
+# `(1+r)·m + w·y`, so the money carried in is `m = (before − w·y)/(1+r)` and
+# `m / env.P` its real value: income received this period is spent next
+# period, and the mask enforces the Clower constraint exactly. Returning `-Inf` from the reward is the same
+# masking mechanism the consumption-savings payoff uses internally for `c ≤ 0`, and it lives
 # inside the argmax (unlike a standalone constraint on STATES, which would
 # break the VFI metric) — so the constraint composes cleanly with no new
 # stage and no second axis.
@@ -48,7 +49,7 @@ using HouseholdStages
                                  0.15 0.70 0.15;
                                  0.05 0.20 0.75]
     N_m   :: Int     = 400               # money grid points
-    m_min :: Float64 = 0.0
+    m_min :: Float64 = 0.5               # = w·minimum(y_grid): c ≤ m leaves at least this period's income
     m_max :: Float64 = 120.0
 end
 
@@ -62,31 +63,43 @@ const cia_params = CIAParams()
 
 """
 Build the moment-attached cash-in-advance household block
-`IncomeShock ∘ IncomeReceipt ∘ ConsumptionSavingsStage`. Money is the
-`:wealth` axis; the CIA constraint `c ≤ cell.wealth/P` is imposed by the
-savings utility closure masking infeasible `c` with `-Inf`. Attaches the
-aggregate money moment `M_supplied = ∫ m dΛ`.
+`IncomeShock ∘ IncomeReceipt ∘ (ContinuousArgmaxStage ∘ TimeDiscountingStage)`. Money is the
+`:wealth` axis; the CIA constraint `c ≤ m/P` on the money `m` carried in is imposed by the
+savings pairwise reward masking infeasible `c` with `-Inf`. Attaches the aggregate money moment
+`M_supplied = ∫ m dΛ` and, on the savings choice, `constrained`, the share whose saving is the
+lowest grid node the constraint allows.
 """
 function cia_household(p = cia_params)
-    layout = GriddedLayout(
-        :wealth => GriddedContinuous(p.m_min, p.m_max, p.N_m; spacing = :log),
-        :income => Discrete(p.y_grid),
-    )
+    money  = GriddedContinuous(p.m_min, p.m_max, p.N_m; spacing = :log)
+    layout = GriddedLayout(:wealth => money, :income => Discrete(p.y_grid))
+    g      = collect(Float64, axisvalues(money))
 
-    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y)
+    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y')
     receipt = IncomeStage(layout)            # (1+r)·m + w·y  — money is the asset
-    savings = ConsumptionSavingsStage(layout;
-        β       = p.β,
-        # Clower constraint: consumption cannot exceed real money carried in.
-        utility = (cell, c; env) ->
-            c > cell.wealth / env.P ? -Inf : u_crra(c, Val(p.σ)),
-    )
+    # Clower constraint: consumption cannot exceed the real money carried in. The
+    # pairwise reward is the consumption-savings payoff expanded so the mask can
+    # read the cash on hand `before` and the income just received.
+    choose = ContinuousArgmaxStage(layout; axis = :wealth,
+        reward = (; before, after, income, env) -> begin
+            c = before - after
+            c > 0 || return typemin(Float64)
+            c > carried_in(before, income, env) / env.P ? -Inf : u_crra(c, Val(p.σ))
+        end)
+    # Constrained: the grid node below the chosen saving would spend more than the money carried in.
+    choose = with_moments(choose;
+        constrained = at_start((; wealth, income, cell, env) -> begin
+            j = searchsortedfirst(g, cell.destinations - 1e-12) - 1
+            j == 0 || wealth - g[j] > carried_in(wealth, income, env) / env.P ? 1.0 : 0.0
+        end))
+    savings = choose ∘ TimeDiscountingStage(layout; β = p.β)
 
     hh = shock ∘ receipt ∘ savings
-    return define_moments!(hh;
-        M_supplied = at_end(integrand = :wealth, reduce = sum),
-    )
+    return moments_at_end(hh;
+        M_supplied = :wealth)
 end
+
+"The money carried into the period, recovered from cash on hand `(1+r)·m + w·y` after receipt."
+carried_in(cash, income, env) = (cash - env.w * income) / (1 + env.r)
 
 
 # Env (plain function, no AbstractBlock) #

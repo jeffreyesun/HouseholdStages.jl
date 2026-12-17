@@ -16,7 +16,7 @@ function tombe_zhu_steady_state(p = params)
     env = tombe_zhu_env(p)
     res = solve_steady_state_given_env!(hh, env)
     (; V, Λ, history) = res
-    moments = compute_moments(hh, Λ, env)
+    moments = res.moments
     return (; Λ, V, moments, env, history)
 end
 

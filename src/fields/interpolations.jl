@@ -1,6 +1,5 @@
-##############################
-# Interpolation Helpers      #
-##############################
+# Interpolation Helpers #
+#=======================#
 
 # The two-node lottery and the relocation fiber ops built on it: a cell sent to a real-valued
 # position `x` splits its mass between the grid nodes bracketing `x`, with weight
@@ -9,7 +8,7 @@
 # The two-node lottery #
 #----------------------#
 
-"The two nodes of `grid` bracketing position `x`; a position past either end returns that endpoint twice."
+"The two nodes bracketing `x`; past either end, that endpoint twice."
 @inline function _interp_bracket(x, grid, n)
     x < grid[1] && return (Int32(1), Int32(1))
     x > grid[n] && return (Int32(n), Int32(n))
@@ -17,14 +16,13 @@
     return (Int32(j), Int32(min(j + 1, n)))
 end
 
-"The weight the pair `(lo, hi)` puts on `lo`, giving the pair mean destination `x`."
+"The weight on `lo` that gives the pair mean `x`."
 @inline _interp_share(x, grid, lo, hi) = (grid[hi] - x) / (grid[hi] - grid[lo])
 
 # Relocation fiber ops #
 #----------------------#
 
-"Continuous-axis setup op: write into `lo` and `hi` the nodes of `g` bracketing each position in `x`."
-struct SeatInterpOp <: AbstractFiberOp end
+struct SeatInterpOp end
 function (::SeatInterpOp)(lo, hi, x, g)
     n = length(g)
     @inbounds for i in eachindex(x)
@@ -33,11 +31,7 @@ function (::SeatInterpOp)(lo, hi, x, g)
     return lo
 end
 
-"""
-Continuous-axis forward op: split each cell's mass between its two destination nodes, `w` onto `lo`
-and `1 - w` onto `hi`; a collapsed pair takes the whole mass. Zeroes the output fiber first.
-"""
-struct LotteryScatterOp <: AbstractFiberOp end
+struct LotteryScatterOp end
 function (::LotteryScatterOp)(λout, λin, lo, hi, x, g)
     fill!(λout, zero(eltype(λout)))
     @inbounds for i in eachindex(λin)
@@ -55,12 +49,8 @@ function (::LotteryScatterOp)(λout, λin, lo, hi, x, g)
     return λout
 end
 
-"""
-Continuous-axis backward op: interpolate value between the same two nodes with the same weights, the
-transpose `Kᵀ` of [`LotteryScatterOp`](@ref). At a `-Inf` node the position takes that node's value
-if it sits on it, and the larger of the two otherwise.
-"""
-struct LotteryGatherOp <: AbstractFiberOp end
+"The transpose of [`LotteryScatterOp`](@ref); at a `-Inf` node the position takes that node's value if it sits on it, else the larger of the two."
+struct LotteryGatherOp end
 function (::LotteryGatherOp)(vin, vout, lo, hi, x, g)
     @inbounds for i in eachindex(vin)
         l = lo[i]; h = hi[i]
@@ -73,8 +63,7 @@ function (::LotteryGatherOp)(vin, vout, lo, hi, x, g)
     return vin
 end
 
-"Discrete-axis forward op: add each cell's whole mass to its integer `policy` grid index; zeroes the output fiber first."
-struct NearestScatterOp <: AbstractFiberOp end
+struct NearestScatterOp end
 function (::NearestScatterOp)(λout, λin, policy)
     fill!(λout, zero(eltype(λout)))
     for i in eachindex(λin)
@@ -84,8 +73,7 @@ function (::NearestScatterOp)(λout, λin, policy)
     return λout
 end
 
-"Discrete-axis backward op: read each cell's value from its integer `policy` destination, the transpose `Kᵀ` of [`NearestScatterOp`](@ref)."
-struct NearestGatherOp <: AbstractFiberOp end
+struct NearestGatherOp end
 function (::NearestGatherOp)(vin, vout, policy)
     for i in eachindex(vin)
         vin[i] = vout[Int(policy[i])]

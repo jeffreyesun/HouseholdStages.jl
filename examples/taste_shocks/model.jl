@@ -33,7 +33,7 @@
 # NOTE on the utility shifter. `UtilityStage` adds a STATE-dependent flow value;
 # it is the value of being in the taste state, not a multiplicative twist on the
 # consumption felicity (that would require the taste to enter the
-# `ConsumptionSavingsStage` utility closure, e.g. `utility_axes = (:taste,)`).
+# `ConsumptionSavingsStage` utility closure as a declared `taste` keyword).
 # The additive form is the clean composable demonstration of an exogenous taste
 # process moving the value function.
 
@@ -77,7 +77,8 @@ Build the moment-attached taste-shock household block
 `TasteShock ∘ IncomeShock ∘ IncomeReceipt ∘ UtilityStage(taste) ∘ ConsumptionSavingsStage`.
 The `UtilityStage` reads the `:taste` axis and adds its grid value as an additive
 flow shift to V; the two Markov stages resolve the taste and income draws.
-Attaches `A_mean = ∫ a dΛ` and the taste-conditional mean assets.
+Attaches `A_mean = ∫ a dΛ`, the assets held in the high-taste state and that
+state's mass, whose ratio is mean assets given high taste.
 """
 function taste_shock_household(p = taste_shock_params)
     layout = GriddedLayout(
@@ -86,24 +87,21 @@ function taste_shock_household(p = taste_shock_params)
         :taste  => Discrete(p.taste_grid),
     )
 
-    taste_shock  = MarkovStage(layout; axis = :taste,  transition_matrix = p.P_taste)
-    income_shock = MarkovStage(layout; axis = :income, transition_matrix = p.P_y)
-    receipt      = IncomeStage(layout;
-        wealth_post = (; wealth, income, env) -> (1 + env.r) * wealth + env.w * income,
-        axis        = :wealth,
-    )
+    taste_shock  = MarkovStage(layout; axis = :taste,  transition_matrix = p.P_taste')
+    income_shock = MarkovStage(layout; axis = :income, transition_matrix = p.P_y')
+    receipt      = IncomeStage(layout)
     taste_value  = UtilityStage(layout; utility = (; taste) -> taste)
     savings      = ConsumptionSavingsStage(layout;
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)),
+        utility = (; c) -> u_crra(c, Val(p.σ)),
         axis    = :wealth,
     )
 
     hh = taste_shock ∘ income_shock ∘ receipt ∘ taste_value ∘ savings
-    return define_moments!(hh;
-        A_mean      = at_end(integrand = :wealth, reduce = sum),
-        A_hightaste = at_end(integrand = (; wealth, taste) -> taste > 0 ? wealth : 0.0,
-                            reduce = sum),
+    return moments_at_end(hh;
+        A_mean      = :wealth,
+        A_hightaste = (; wealth, taste) -> taste > 0 ? wealth : 0.0,
+        pop_hightaste = (; taste) -> taste > 0 ? 1.0 : 0.0,
     )
 end
 

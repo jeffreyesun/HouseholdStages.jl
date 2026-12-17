@@ -8,7 +8,7 @@ accidental bequests** of the deceased.
 
 ```
 MarkovStage(:earnings) ∘ MarkovStage(:age, sub-stochastic)
-                       ∘ IncomeStage ∘ ConsumptionSavingsStage
+                       ∘ IncomeStage ∘ ConsumptionSavingsStage ∘ EntryStage
 ```
 
 over a `(wealth, earnings, age)` layout. Every element is an existing exported
@@ -25,25 +25,25 @@ stage, parameterized only by matrices and closures:
   (`age ≥ retire_age`, read off the `age` coordinate in the receipt closure)
   and `w·earnings` for workers.
 - `ConsumptionSavingsStage` — next-period wealth, CRRA felicity.
+- `EntryStage` — the newborn inflow, read from `env.newborn` with `FromEnv` so
+  one block serves every pass of the demographics loop.
 
 **The within-period block composes cleanly** — no bespoke stage, no kernel
 reaching, no second-asset coupling.
 
-## Custom demographics outer loop (expected, in `steady_state.jl`)
+## Demographics outer loop (example-side, in `steady_state.jl`)
 
 The block's age Markov *deletes* the deceased; the driver closes the
-demographics the block deliberately does not. Per forward pass:
-
-```
-Λ⁺ = block.forward(Λ);   Λ⁺[:, :, age=1] += beq(Λ) ⊗ π_earn
-```
-
-`beq(Λ)[w]` is the wealth marginal of this pass's deceased (retirees failing
-the survival draw + the entire max-age cohort). That mass is re-injected as
-newborns at age 1, carrying the deceased's wealth as accidental bequests, with
-earnings drawn from the ergodic earnings distribution. Injected mass ≡ deceased
-mass, so `ΣΛ = 1` exactly. This cohort loop is rolled by hand, mirroring the
-life_cycle finite-horizon sweep.
+demographics the block deliberately does not. The age step's `bequest_w`
+`at_start` moment reports the wealth marginal of the deceased — retirees
+failing the survival draw plus the entire max-age cohort. That marginal becomes
+the newborn inflow the chain's `EntryStage` reads: mass at age 1 carrying the
+deceased's wealth as accidental bequests, with earnings drawn from the ergodic
+earnings distribution. The inflow depends on the distribution it helps
+determine, so the driver iterates on it — `solve_lambda_steady_state_given_env!`
+at the current inflow, the bequest moment at the solved distribution, then the
+next inflow — renormalizing the population to unit mass. At the fixed point one
+death funds one newborn and `ΣΛ = 1`.
 
 ## What is full vs simplified
 
@@ -67,6 +67,6 @@ julia --startup-file=no --project=. examples/castaneda/steady_state.jl
 ```
 
 Typical output: `ΣΛ = 1.00000000`, VFI ≈ 8 iters (one per age stage),
-demographics ≈ 275 iters, a hump-shaped mean-wealth-by-age profile (rising
+demographics ≈ 10 iters, a hump-shaped mean-wealth-by-age profile (rising
 through working life, dissaving in retirement), and a retiree population share
 thinned by the death hazard.

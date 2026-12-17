@@ -18,7 +18,7 @@ This is a relabeling of the (S,s) keep/adjust family onto a labor axis:
 | (S,s) durable purchase | lumpy / fixed-cost hiring–firing (keep/adjust `ArgmaxStage`) |
 
 It is the **same object** as the (S,s) durable in `examples/durable_housing` and the
-lumpy capital in `examples/lumpy_investment` (§5(i) of the catalog), read on the
+lumpy capital in `examples/lumpy_investment`, read on the
 employment axis.
 
 ## Firm block (existing stages only)
@@ -35,7 +35,9 @@ discretized to `N_z` states).
 | `discount` | `TimeDiscountingStage(β)` | Supplies `β·V_end` before the argmax, `β = 1/(1+r)`. |
 
 Block: **`shock ∘ profit ∘ adjust`** (where `adjust = ArgmaxStage ∘ TimeDiscountingStage`;
-`∘` runs the left stage first). Moments: `mean_n`, `mean_profit`, `mean_z`.
+`∘` runs the left stage first). Moments: `mean_n`, `mean_profit`, `mean_z`, the employment and
+productivity marginals `n_marg` and `z_marg`, employment by productivity `n_by_z`, and the
+adjustment frequency `adjust_prob`.
 
 Exactly:
 
@@ -78,12 +80,12 @@ the joint `(n, z)` state — `V` to its fixed point, `Λ` forward to stationarit
 reporting. Closing labor-market clearing for `w` would be an outer fixed point on top,
 exactly as in Aiyagari.
 
-The **adjustment frequency** is re-derived from the solved `V` (it is the cleanest
-lumpiness diagnostic). With shock-then-adjust timing the argmax sits inside the
-z-expectation, so for state `(n, realized z)` the firm picks
-`n'* = argmax_{n'} [−F·1{n'≠n} + β·V(n', z)]` and adjusts iff `n'* ≠ n`. The
-population facing the choice is post-shock/pre-adjust, `Λ_pre = Λ · P_z` (employment
-unchanged, `z` transitioned); `adj_freq = Σ Λ_pre[adjust] / Σ Λ_pre`.
+The **adjustment frequency** is the block's own `adjust_prob` moment: the share of the
+population facing the choice — post-shock, pre-adjust — whose seated landing
+`n'*` differs from its current employment level. With shock-then-adjust timing
+the argmax sits inside the z-expectation, and the moment is paired against the
+distribution the shock leaf hands the adjustment leaf. The headline lumpiness
+diagnostic therefore comes from the stage that makes the choice.
 
 ## Expected output
 

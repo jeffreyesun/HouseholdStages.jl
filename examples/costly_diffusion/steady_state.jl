@@ -31,10 +31,10 @@ function costly_diffusion_steady_state(p = costly_diffusion_params;
     hh  = costly_diffusion_household(p)
     env = costly_diffusion_env(p; r, w, λ, a_floor)
     res = solve_steady_state_given_env!(hh, env)
-    m   = compute_moments(hh, res.Λ, env)
+    m   = res.moments
 
-    θ    = HouseholdStages.policy(costly_diffusion_diffuse_stage(hh))   # dispersion θ*(x)
-    grid = GriddedContinuous(p.w_min, p.w_max, p.N_w; spacing = :log).grid
+    θ    = res.policies.dispersion                    # dispersion θ*(x)
+    grid = collect(axis_grid(start_layout(hh), :wealth))
 
     # Near the floor (convex V) vs rich (top decile, concave V) average diffusion.
     fl     = findfirst(>=(a_floor), grid)

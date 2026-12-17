@@ -4,7 +4,7 @@ Two assets: a low-return **liquid** asset, freely adjusted, and a high-return
 **illiquid** asset that can be rebalanced only by paying a **fixed (lumpy)
 transaction cost** κ_f. The defining mechanism: many households optimally do NOT
 pay the cost — they hold illiquid wealth but act hand-to-mouth in liquid,
-generating large MPCs (the *wealthy hand-to-mouth*). Catalog §0 ◐ / §5(ii).
+generating large MPCs (the *wealthy hand-to-mouth*).
 
 ## Household block (existing stages only)
 

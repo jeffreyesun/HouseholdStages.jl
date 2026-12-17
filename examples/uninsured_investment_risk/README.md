@@ -50,9 +50,9 @@ the default calibration (`σ = 3`, `μ_k = 1.08`, `R_f = 1.02`, 6% premium):
 
 | `Δ` (variance ↑) | risky share θ* (grid) | mean risky capital | mean wealth |
 |---|---|---|---|
-| 0.005 (≈ riskless) | 0.98 | 66.5 | 68.5 |
-| 0.20 | 0.90 | 18.1 | 30.3 |
-| 0.40 | 0.49 | 2.6 | 6.3 |
+| 0.005 (≈ riskless) | 0.98 | 63.5 | 68.5 |
+| 0.20 | 0.90 | 18.8 | 30.3 |
+| 0.40 | 0.49 | 2.5 | 6.3 |
 
 As undiversifiable variance rises, the risky-capital share and the aggregate risky capital both
 fall (mean risky capital drops ~96% end to end) — the precautionary wedge. The mean return is held

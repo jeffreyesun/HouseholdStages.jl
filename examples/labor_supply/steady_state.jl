@@ -43,7 +43,7 @@ function labor_supply_steady_state(p = labor_supply_params;
             solve_steady_state_given_env!(hh, env; V_init = V, Λ_init = Λ)
         (; V, Λ, history) = res; (; vfi_iters, lambda_iters) = history
 
-        m   = compute_moments(hh, Λ, env)
+        m   = res.moments
         A   = m.K_supplied
         L_s = m.L_supplied
         κ_implied = A / L_s
@@ -60,7 +60,7 @@ function labor_supply_steady_state(p = labor_supply_params;
     converged || @warn "labor_supply tatonnement stuck at tolerance $rtol after $iterations iterations."
 
     env = (; labor_supply_prices(κ, p)...)
-    m   = compute_moments(hh, Λ, env)
+    m   = moments(hh)                              # paired by the last solve's forward sweep
     mass = sum(Λ)
     (; κ, K = m.K_supplied, L = m.L_supplied,
        env.r, env.w, V, Λ,

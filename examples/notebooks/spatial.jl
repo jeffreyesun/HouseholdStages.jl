@@ -53,11 +53,11 @@ function spatial_household(p::SpatialParams)
         :location => Discrete([:home, :abroad]),
     )
 
-    shock = MarkovStage(layout; axis = :income, transition_matrix = p.P_y)
+    shock = MarkovStage(layout; axis = :income, transition_matrix = p.P_y')
 
     migration = MigrationStage(layout;   # defaults: (; axis = :location)
         migration_cost = [0.0              p.migration_cost;
-                          p.migration_cost 0.0],
+                          p.migration_cost 0.0]',
         ε              = p.ε_logit,
     )
 
@@ -72,18 +72,14 @@ function spatial_household(p::SpatialParams)
 
     savings = ConsumptionSavingsStage(layout;   # defaults: (; axis = :wealth)
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)),
+        utility = (; c) -> u_crra(c, Val(p.σ)),
     )
 
-    return define_moments!(shock ∘ migration ∘ receipt ∘ savings;
-        K_home     = at_end(integrand = (; location, wealth) -> location == :home   ? wealth : 0.0,
-                            reduce = sum),
-        K_abroad   = at_end(integrand = (; location, wealth) -> location == :abroad ? wealth : 0.0,
-                            reduce = sum),
-        pop_home   = at_end(integrand = (; location) -> location == :home   ? 1.0 : 0.0,
-                            reduce = sum),
-        pop_abroad = at_end(integrand = (; location) -> location == :abroad ? 1.0 : 0.0,
-                            reduce = sum),
+    return moments_at_end(shock ∘ migration ∘ receipt ∘ savings;
+        K_home     = (; location, wealth) -> location == :home   ? wealth : 0.0,
+        K_abroad   = (; location, wealth) -> location == :abroad ? wealth : 0.0,
+        pop_home   = (; location) -> location == :home   ? 1.0 : 0.0,
+        pop_abroad = (; location) -> location == :abroad ? 1.0 : 0.0,
     )
 end
 
@@ -122,7 +118,7 @@ env_trial = (; K_home = K_home_trial, K_abroad = K_abroad_trial,
                pr_trial.r_abroad, pr_trial.w_abroad)
 res_trial = solve_steady_state_given_env!(hh, env_trial)
 V, Λ      = res_trial.V, res_trial.Λ
-m_trial   = compute_moments(hh, Λ, env_trial)
+m_trial   = res_trial.moments
 
 @printf "(K_h, K_a)_trial = (%.4f, %.4f) → (Ks_h, Ks_a) = (%.4f, %.4f)\n" K_home_trial K_abroad_trial m_trial.K_home m_trial.K_abroad
 @printf "  residuals = (%+.4f, %+.4f); pop_home = %.4f, pop_abroad = %.4f\n" (m_trial.K_home - K_home_trial) (m_trial.K_abroad - K_abroad_trial) m_trial.pop_home m_trial.pop_abroad
@@ -150,7 +146,7 @@ println("Solving spatial two-location steady state…")
         env = (; K_home, K_abroad, pr.r_home, pr.w_home, pr.r_abroad, pr.w_abroad)
         res = solve_steady_state_given_env!(hh, env; V_init = V, Λ_init = Λ)
         global V, Λ = res.V, res.Λ
-        global moments_last = compute_moments(hh, Λ, env)
+        global moments_last = res.moments
 
         res_h = moments_last.K_home   - K_home
         res_a = moments_last.K_abroad - K_abroad

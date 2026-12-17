@@ -13,30 +13,14 @@ include("model.jl")
 using Printf
 
 
-# Policy extraction (reporting only — outside the block) #
-#-------------------------------------------------------#
-
-"""
-The seated keep/quit policy of a solved household: the `(N_z, 2)` array of chosen
-`:emp` indices (1 = unemployed, 2 = employed) per `(z, origin-emp)` cell. Two chain
-leaves carry a `policy` (the `QuitChoice` `ArgmaxStage` and the `Matching`
-`MixingStage`, whose policy is the job-finding probability), so we pluck the quit
-leaf by TYPE rather than by the `policy` method or a positional index.
-"""
-function quit_policy(hh)
-    leaves = filter(s -> s isa ArgmaxStage, collect(hh.buffer.stages))
-    return HouseholdStages.policy(only(leaves))
-end
-
-
 # Stationary solve #
 #------------------#
 
 """
 Solve the endogenous-separations household at the exogenous `(w, b_u)` env (partial
 equilibrium). One inner V/Λ fixed point via `solve_steady_state_given_env!`. Reports
-the total separation rate and quit threshold by combining the seated `QuitChoice`
-policy with the stationary distribution and the exogenous rate `δ`.
+the total separation rate and quit threshold from the seated quit policy and the
+employed-mass moments the QuitChoice leaf carries.
 """
 function endogenous_separations_steady_state(p = endogenous_separations_params; verbosity = 1)
     hh  = endogenous_separations_household(p)
@@ -50,15 +34,11 @@ function endogenous_separations_steady_state(p = endogenous_separations_params; 
     mean_z_emp = employment > 0 ? m.z_emp / employment : NaN
     mean_z     = m.z_uncond                       # ΣΛ = 1, so this is the unconditional mean
 
-    # Quit margin. The employed-origin column (index 2) of the QuitChoice policy gives
-    # quit (dest 1) vs. stay (dest 2) per z. Λ is the START-of-period distribution, so
-    # the employed mass facing the quit decision is Λ[:, emp].
-    pol       = quit_policy(hh)
-    Λ         = reshape(res.Λ, p.N_z, 2)
-    quit_z    = pol[:, 2] .== 1                    # employed who choose to quit, by z
-    Λ_emp     = Λ[:, 2]
-    emp_mass  = sum(Λ_emp)
-    quit_rate = emp_mass > 0 ? sum(Λ_emp[quit_z]) / emp_mass : 0.0
+    # Quit margin. The employed-origin column (index 2) of the seated quit policy gives
+    # quit (1) vs. stay (0) per z; the quit rate is the employed mass the choice leaf
+    # removes over the employed mass entering it.
+    quit_z    = res.policies.quit[:, 2] .== 1.0
+    quit_rate = (m.emp_start - m.emp_end) / max(m.emp_start, eps())
     total_sep = quit_rate + (1 - quit_rate) * p.δ  # quit now, else exogenous δ later
 
     # Quit threshold: the highest z still quit (boundary). Inf-symbol if no quits.

@@ -30,7 +30,7 @@ function entry_birth_steady_state(p = entry_birth_params;
     hh  = entry_birth_household(p; birth_mass)
     env = (; r, w)
     res = solve_steady_state_given_env!(hh, env)
-    m   = compute_moments(hh, res.Λ, env)
+    m   = res.moments
     return (; hh, env, V = res.V, Λ = res.Λ,
               pop = m.pop, mean_wealth = m.A_total / m.pop)
 end
@@ -59,17 +59,15 @@ if abspath(PROGRAM_FILE) == @__FILE__
     @printf "    mean wealth E[w]   = %.4f\n\n"              res_ii.mean_wealth
 
     # Transient: start from the replacement steady state (mass 1) and
-    # iterate the birth-heavy block's own forward map. The population
+    # follow the birth-heavy block's own forward map. The population
     # climbs from 1 toward Σg/(1−s) = 2; the per-pass ratio relaxes to 1.
     println("Regime (ii) transient — mass trajectory from M₀ = 1 (block's own forward!):")
-    let Λ = copy(res_i.Λ), prev = sum(copy(res_i.Λ))
-        @printf "    pass %2d:  M = %.6f\n" 0 prev
-        for t in 1:12
-            Λ = forward!(res_ii.hh, Λ)
-            M = sum(Λ)
-            @printf "    pass %2d:  M = %.6f   (M_t/M_{t-1} = %.5f)\n" t M (M / prev)
-            prev = M
-        end
+    trans = solve_transition_given_env_path!(res_ii.hh, fill(res_ii.env, 12);
+                                             Λ_0 = copy(res_i.Λ), V_T = res_ii.V)
+    M = [res_i.pop; [moment.pop for moment in trans.moments_path]]     # passes 0 … 12
+    @printf "    pass %2d:  M = %.6f\n" 0 M[1]
+    for t in 1:12
+        @printf "    pass %2d:  M = %.6f   (M_t/M_{t-1} = %.5f)\n" t M[t+1] (M[t+1] / M[t])
     end
     @printf "\n  ⇒ birth ≠ death moves the stationary population: %.4f vs %.4f.\n" res_i.pop res_ii.pop
 end

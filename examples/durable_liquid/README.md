@@ -29,13 +29,13 @@ Depreciate ∘ IncomeShock ∘ Receipt ∘ [ ChooseD' ∘ Debit ∘ SetDurable �
 | `Debit` | `WealthChangeStage` (`:liquid`) | `b ↦ max(b − outlay(d',d), ε)`. The down-payment + fixed cost, reading **both** `:durable_choice` (d') and `:durable` (old d). `outlay = p·(d'−d) + F·1{d'≠d}` (zero on keep). |
 | `SetDurable` | `WealthChangeStage` (`:durable`) | Commits the choice `d ↦ d'`. |
 | `Forget` | `ForgetfulSumStage` (`:durable_choice`) | Collapses the auxiliary axis. |
-| `ConsumptionSavings` | `ConsumptionSavingsStage` (`:liquid`) | Picks next-period liquid `b'`; `c = b_post − b'`. Flow utility is additively separable, `u_crra(c) + θ·log(d+1)`, with the durable service folded in via `utility_axes = (:durable,)`. |
+| `ConsumptionSavings` | `ConsumptionSavingsStage` (`:liquid`) | Picks next-period liquid `b'`; `c = b_post − b'`. Flow utility is additively separable, `u_crra(c) + θ·log(d+1)`, with the durable service folded in by declaring `durable` as a keyword of the utility closure. |
 
-Moments attached with `define_moments!`: `mean_liquid`, `mean_durable`. The
-**adjustment rate** `∫ 1{d'≠d} dΛ` is a *transition* statistic — both adjusters
-and keepers land on `cell.durable = d'`, so it is invisible to an `at_end`
-integrand — and is recovered driver-side from the choice policy and the
-distribution entering the choice (`steady_state.jl`).
+Moments attached to the block: `mean_liquid`, `mean_durable`, and the
+**adjustment rate** `∫ 1{d'≠d} dΛ`, which is a moment at the start of `Debit`, where
+the chosen `:durable_choice` and the pre-choice `:durable` stock are both live
+(it is invisible to an `at_end` integrand, where both adjusters and keepers land
+on `cell.durable = d'`).
 
 ## Why the auxiliary-choice axis
 

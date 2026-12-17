@@ -25,27 +25,22 @@ IncomeShock ∘ IncomeReceipt ∘ ConsumptionSavingsStage
   MPS).
 
 ```julia
-function aiyagari_household(p = AiyagariParams())
+function aiyagari_household(p = aiyagari_params)
     layout = GriddedLayout(
         :wealth => GriddedContinuous(p.w_min, p.w_max, p.N_w; spacing = :log),
         :income => Discrete(p.y_grid),
     )
 
-    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y)
-    receipt = WealthChangeStage(layout;
-        wealth_post = (; wealth, income, env) -> (1 + env.r) * wealth + env.w * income,
-        axis = :wealth,
-    )
+    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y')
+    receipt = IncomeStage(layout) # defaults: (; axis = :wealth)
     savings = ConsumptionSavingsStage(layout;
-        β               = p.β,
-        utility         = (cell, c; env) -> u_crra(c, Val(p.σ)),
-        axis            = :wealth,
-    )
+        β       = p.β,
+        utility = (; c) -> u_crra(c, Val(p.σ)),
+    ) # defaults: (; axis = :wealth, skip_monotonicity_check = false)
 
     hh = shock ∘ receipt ∘ savings
-    return define_moments!(hh;
-        K_supplied = at_end(integrand = :wealth, reduce = sum),
-    )
+    return moments_at_end(hh;
+        K_supplied = :wealth)
 end
 ```
 

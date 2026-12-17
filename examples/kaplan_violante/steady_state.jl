@@ -13,7 +13,7 @@ using Printf
 function kv_steady_state(p = KVParams(); verbosity = 1)
     hh  = kv_household(p)
     res = solve_steady_state_given_env!(hh, NamedTuple())
-    m   = compute_moments(hh, res.Λ, NamedTuple())
+    m   = res.moments
     if verbosity > 0
         @printf "Kaplan–Violante steady state (r_b=%.3f, r_a=%.3f, κ_f=%.3f)\n" p.r_b p.r_a p.κ_f
         @printf "  mass(Λ)         = %.6f\n" sum(res.Λ)

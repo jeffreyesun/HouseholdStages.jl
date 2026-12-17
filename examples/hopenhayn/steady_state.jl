@@ -15,8 +15,8 @@ using Printf
 """
 Solve the Hopenhayn stationary firm distribution at the exogenous wage `p.w`. Runs one
 `solve_steady_state_given_env!` over the (z, exiting) block, then reports: V finiteness,
-total firm mass, the stationary exit rate (fraction of incumbents whose continuation
-falls below scrap), mean productivity and employment, and the free-entry residual at a
+total firm mass, the stationary exit rate (the mass whose continuation falls below scrap
+over the firm mass), mean productivity and employment, and the free-entry residual at a
 sample entry cost (the scalar the outer loop would zero on `w`).
 """
 function hopenhayn_steady_state(p = hopenhayn_params; c_e = 5.0, verbosity = 1)
@@ -26,7 +26,7 @@ function hopenhayn_steady_state(p = hopenhayn_params; c_e = 5.0, verbosity = 1)
     res = solve_steady_state_given_env!(firm, env)
     (; V, Λ, history) = res
 
-    m       = compute_moments(firm, Λ, env)
+    m       = res.moments
     log_z, P_z = rouwenhorst(p.ρ_z, p.σ_z, p.N_z)
     z_grid  = exp.(log_z)
     ν       = invariant_dist(P_z)
@@ -35,13 +35,10 @@ function hopenhayn_steady_state(p = hopenhayn_params; c_e = 5.0, verbosity = 1)
     V_z = vec(V)
     mass = m.mass
 
-    # Exit rate in the cross-section: firms whose discounted continuation < scrap exit.
-    # β·E[V(z')|z] is the value compared against scrap inside EndogenousExit.
-    β     = 1 / (1 + p.r)
-    contn = β .* (P_z * V_z)                         # β·E[V(z')|z] per z
-    exits = contn .< p.scrap
-    z_marg = vec(Λ)
-    exit_rate = sum(z_marg[exits]) / max(sum(z_marg), eps())
+    # Exit rate: the mass exiting per period over the stationary firm mass. The keep/exit policy is
+    # weighted by the mass at each z entering the choice, incumbents and entrants.
+    exits     = vec(res.policies.exit_choice) .== 2
+    exit_rate = sum(m.deciding_mass[exits]) / mass
 
     fe_resid = free_entry_residual(V_z, ν, c_e)
 

@@ -42,7 +42,7 @@ QuitChoice ∘ FlowUtility ∘ Discount ∘ ZShock ∘ Separation ∘ Matching
 The last two rows ship as **one library call**: `SearchMatchingStage` (derived
 sugar) expands to exactly `MarkovStage(separation) ∘ MixingStage(job-search lottery)`;
 chains flatten, so the chain leaves are unchanged, and the probability-space
-cost/policy Fenchel pair is single-homed in the package
+entropy cost is single-homed in the package
 (`src/stages/derived/search_matching.jl`) rather than rolled here. The transition
 matrix `T_z`, the `z` level grid, and the gated reward matrix are plain economic
 DATA built by helper functions (`rouwenhorst`, `z_process`) — exactly the intended

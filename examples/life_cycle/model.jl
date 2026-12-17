@@ -3,13 +3,10 @@
 ###############################################################
 
 # A finite-horizon life-cycle household (Gourinchas–Parker 2002;
-# Cocco–Gomes–Maenhout 2005). The household block is **one existing
-# library object**:
+# Cocco–Gomes–Maenhout 2005). The household block is **one existing chain**
+# carrying age as a state:
 #
-#     replicate_age(IncomeShock ∘ Receipt ∘ ConsumptionSavings, N; axis = :age)
-#
-# i.e. a `ProductStage` that stacks `N` age-specific copies of the
-# Aiyagari within-period chain along an `:age` axis. Each age-slice is:
+#     IncomeShock ∘ Receipt ∘ ConsumptionSavings ∘ AdvanceAgeStage ∘ EntryStage
 #
 #   IncomeShock — `MarkovStage` on the income axis (persistent earnings risk).
 #   Receipt     — `WealthChangeStage` `b ↦ (1+r)·b + y(age)·ε` (cash-on-hand,
@@ -17,21 +14,21 @@
 #                 transitory/persistent income state `ε`).
 #   ConsumptionSavings — `ConsumptionSavingsStage` picks next-period wealth
 #                 `b'` on the wealth grid; `c = x − b'`.
+#   AdvanceAgeStage — moves every household up one age level; the oldest cohort
+#                 leaves the population (no survival risk: every household lives
+#                 the full horizon).
+#   EntryStage  — injects each period's newborn cohort at age 1: zero wealth, the
+#                 ergodic income draw, mass one.
 #
-# **No bespoke household stage is rolled here** — the block is `replicate_age`
-# of a `∘`-chain of existing stages, exactly the catalog decomposition.
+# The block's stationary distribution is the life-cycle cross-section: one unit
+# cohort at each age, aged by `AdvanceAgeStage` and replaced at the bottom by
+# `EntryStage`. `solve_steady_state_given_env!` therefore solves the whole
+# finite-horizon household: `V` is the backward induction (death at the top ends
+# the recursion) and `Λ` is the cohort cross-section.
 #
-# What is example-side (and allowed): the FINITE-HORIZON DRIVER. A
-# `ProductStage`'s own `backward!` runs each age-slice independently
-# (block-diagonal direct sum) — it does NOT thread age-(a+1)'s continuation
-# value into age a. So the life-cycle solve is rolled in `steady_state.jl`
-# as (i) a single backward sweep `a = N…1` feeding each age's continuation
-# value into the previous age's slice, then (ii) a forward cohort simulation
-# `a = 1…N` from newborns. Both drive the ProductStage's per-age components
-# (`hh.buffer.components[a]`) — plain example outer-loop logic, no new stage.
-#
-# Returns and the age-earnings profile are exogenous (partial equilibrium,
-# the standard GP/CGM setup): there is no market to clear.
+# **No bespoke household stage is rolled here** — the block is a `∘`-chain of
+# existing stages. Returns and the age-earnings profile are exogenous (partial
+# equilibrium, the standard GP/CGM setup): there is no market to clear.
 
 using HouseholdStages
 
@@ -103,27 +100,43 @@ end
 #--------------------------#
 
 """
-The life-cycle household block: `replicate_age(IncomeShock ∘ Receipt ∘
-ConsumptionSavings, N; axis = :age)` with a life-cycle `mean_wealth` moment
-attached. The `:age` axis enters the layout as a size-1 singleton;
-`replicate_age` grows it to `N`, one slice per age.
+The newborn cohort's start-of-period law at age 1: zero wealth (the first wealth
+grid point), the ergodic income draw `income_stationary(p)`, and mass one. Every
+other age is empty — the newborn enters through `EntryStage` and is aged by
+`AdvanceAgeStage`.
+"""
+function newborn_distribution(p = life_cycle_params)
+    g = zeros(p.N_w, length(p.ε_grid), p.N)
+    g[1, :, 1] .= income_stationary(p)
+    return g
+end
+
+"""
+The life-cycle household block: `IncomeShock ∘ Receipt ∘ ConsumptionSavings ∘
+AdvanceAgeStage ∘ EntryStage` over the `(wealth, income, age)` layout, with
+`mean_wealth`, the mean wealth of the cohort entering each age, kept `by = :age`.
+`AdvanceAgeStage` ages every household and drops the oldest cohort; `EntryStage`
+injects the newborn cohort at age 1 with `newborn_distribution`. The stationary
+distribution is the life-cycle cross-section.
 """
 function life_cycle_household(p = life_cycle_params)
     layout = GriddedLayout(
         :wealth => GriddedContinuous(p.w_min, p.w_max, p.N_w; spacing = :log),
         :income => Discrete(p.ε_grid),
-        :age => Discrete([1]),
+        :age    => Discrete(collect(1:p.N)),
     )
 
-    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_ε)
+    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_ε')
     receipt = WealthChangeStage(layout;
-        wealth_post = (; wealth, income, env) -> (1 + env.r) * wealth + env.y * income) # defaults: (; axis = :wealth)
-    savings = ConsumptionSavingsStage(layout;
+        wealth_post = (; wealth, income, age, env) -> (1 + env.r) * wealth + age_earnings(age, p) * income) # defaults: (; axis = :wealth)
+    savings = with_moments(ConsumptionSavingsStage(layout;
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)),
-    ) # defaults: (; axis = :wealth, utility_axes = nothing, skip_monotonicity_check = false)
+        utility = (; c) -> u_crra(c, Val(p.σ)),
+    ); b_next = policy((; wealth_next) -> wealth_next)) # defaults: (; axis = :wealth, skip_monotonicity_check = false)
 
-    age_chain = shock ∘ receipt ∘ savings
-    hh = replicate_age(age_chain, p.N; axis = :age)
-    return define_moments!(hh; mean_wealth = at_end(integrand = :wealth, reduce = sum))
+    aging = AdvanceAgeStage(layout; absorb_top = false)
+    entry = EntryStage(layout; entry = newborn_distribution(p))
+
+    return with_moments(shock ∘ receipt ∘ savings ∘ aging ∘ entry;
+        mean_wealth = at_start(:wealth; by = :age))
 end

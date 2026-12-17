@@ -3,8 +3,8 @@
 A firm holding capital `k` and an idiosyncratic profitability state `z`, investing
 subject to a **convex adjustment cost** (the convex component of the Cooper–
 Haltiwanger 2006 lumpy-investment model). The within-period firm block is built
-from **existing library stages only** — no bespoke stage is rolled here. This is a
-§1 demonstration of the smooth/convex stock-investment family.
+from **existing library stages only** — no bespoke stage is rolled here. It demonstrates
+the smooth, convex-cost reading of stock investment.
 
 ## Firm block (existing stages only)
 
@@ -15,15 +15,16 @@ profitability `z` (an AR(1)-in-logs chain, Rouwenhorst-discretized to `N_z` stat
 |---|---|---|
 | `shock` | `MarkovStage(:z)` | The idiosyncratic profitability `z` transitions (persistent AR(1) in logs). |
 | `profit` | `UtilityStage(z·k^α)` | Adds the flow operating profit `z·k^α` to the value. Closure `(; k, z) -> z·k^α` reads **both** axes. |
-| `invest` | `CapitalInvestmentStage(:k)` | From `k` pick next capital `k'`; pay a convex cost `φ·i²` on **gross** investment `i = k' − (1−δ)k`; discount by `β = 1/(1+r)`. Production set to 0 (profit lives in `UtilityStage`). |
+| `invest` | `ArgmaxStage(:k) ∘ TimeDiscountingStage` | From `k` pick next capital `k'`; pairwise reward `−φ·(k' − (1−δ)k)²` pays a convex cost on **gross** investment `i = k' − (1−δ)k`; discount by `β = 1/(1+r)`. Production set to 0 (profit lives in `UtilityStage`). |
 
 Block: **`shock ∘ profit ∘ invest`** (`∘` runs the left stage first). Moments:
-`mean_k`, `mean_profit`, `mean_z`.
+`mean_k`, `mean_profit`, `mean_z`, and the `k`- and `z`-marginals `k_mass`, `z_mass` with the
+conditional mean `k_by_z`.
 
 ## The design point: why profit lives in a separate `UtilityStage`
 
-`CapitalInvestmentStage`'s `production`/`effort_cost` closures are `(value; env)` — they see
-**only** the operative axis (`k`) and `env`, never a second state axis. So the `z`
+The investment reward is a `(; before, after[, env])` pairwise closure — it sees
+**only** the operative axis values (`k`, `k'`) and `env`, never a second state axis. So the `z`
 dependence of profit **cannot** enter the investment stage's own reward. The clean
 compositional route is to put the z-dependent flow in a separate `UtilityStage`
 whose closure `(; k, z) -> z·k^α` can read both axes, leaving the investment stage
@@ -31,16 +32,16 @@ to carry only the adjustment cost and depreciation. Capital then responds to `z`
 purely through the **continuation value**, and the persistent `z` chain spreads the
 stationary mass over `(k, z)` — a genuinely non-degenerate cross-section.
 
-## Why depreciation, and why `CapitalInvestmentStage` not `DurableAdjustmentStage`
+## Why depreciation, and why gross-investment cost
 
 With concave profit `z·k^α` (`α<1`), no depreciation, and a one-time convex cost,
 capital is costless to hold forever once installed — marginal profit `α z k^{α−1}`
 is positive for all `k`, so the firm would accumulate without bound (no finite
 optimum, `V` unbounded). Depreciation `δ` makes holding capital costly every period
 (maintaining `k` needs gross investment `δk` at cost `φ(δk)²`), so the per-period
-payoff is eventually decreasing in `k` and the optimum is finite. `CapitalInvestmentStage`
-carries `δ` in its gross-investment definition `i = k' − (1−δ)k`;
-`DurableAdjustmentStage` (cost on the net change `k'−k`) does not — hence the choice
+payoff is eventually decreasing in `k` and the optimum is finite. The reward carries
+`δ` in its gross-investment definition `i = k' − (1−δ)k`;
+a cost on the net change `k'−k` would not — hence the form
 here. The convex reward `−φ·(k'−(1−δ)k)²` is supermodular in `(k', k)`, so the
 optimal policy is monotone — though the stage does not lean on that, solving by
 brute per-column max.

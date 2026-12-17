@@ -2,66 +2,60 @@
 # DFJ solve — finite-horizon backward + shrinking-cohort sweep #
 ###############################################################
 
-# A retired cohort has no stationary steady state: the solve is a single backward
-# sweep over ages (`a = N…1`) followed by a forward cohort simulation (`a = 1…N`).
-# Both are example-side outer-loop logic over the `replicate_age` block (`model.jl`).
-# The `ProductStage`'s `backward!` runs each age independently, so the driver
-# threads each age-(a+1)'s continuation value into age-a's component by hand,
-# feeding each age its own `env` (age `a`, rate `r`, pension). On the forward pass
-# the exit composite leaks the dying fraction at every age, so the COHORT SHRINKS
-# with age — that is correct here (a retired cohort dies out; there is no entry).
+# A retired cohort has no stationary steady state: the exported
+# `solve_transition_given_env_path!` gives a single backward sweep over ages
+# (`a = N…1`) followed by a forward cohort simulation (`a = 1…N`). The block is
+# one age chain (`model.jl`), and the solver runs on that chain: the per-age env
+# path supplies age `a`, rate `r` and the pension, so the backward sweep threads
+# each age-(a+1)'s continuation into age `a` and the forward sweep carries the
+# newly retired cohort, leaking the dying fraction at every age. The COHORT
+# SHRINKS with age — correct here (a retired cohort dies out; there is no entry).
 #
-# The headline objects: mean wealth among survivors by age (the slow-dissaving
-# asset profile that the medical-expense risk produces) and the surviving-mass
-# profile (the cohort's mortality curve).
+# The headline objects are the block's own moments: mean wealth among survivors
+# by age (the slow-dissaving asset profile that the medical-expense risk
+# produces) and the surviving-mass profile (the cohort's mortality curve).
 
 include("model.jl")
 
 using Printf
 
 """
-Solve the DFJ retired-cohort life-cycle model by backward induction + a forward
-cohort simulation in which mass leaks to mortality each age. Newborns (newly
-retired) start at assets `p.w_init` with the stationary health distribution.
-Returns the seated value, the per-age survivor mean-wealth profile, the
-surviving-mass (mortality) profile, and the stacked distribution.
+Solve the DFJ retired-cohort life-cycle model with the exported path solver on
+one age chain: a backward sweep over ages with terminal value zero, then a
+forward cohort simulation in which mass leaks to mortality each age. Newborns
+(newly retired) start at assets `p.w_init` with the stationary health
+distribution. Returns the age-1 value, the per-age survivor mean-wealth profile,
+the surviving-mass (mortality) profile, and the stacked distribution.
 """
 function dfj_solve(p = dfj_params; verbosity = 1)
-    hh      = dfj_household(p)
-    product = hh.buffer.stages[1]
-    comp    = product.buffer.components
-    comp_layout = start_layout(comp[1])
+    chain   = dfj_age_chain(p)
     nw, nh, N = p.N_w, size(p.P_h, 1), p.N
 
     env_age(a) = (; r = p.r, age = a, pension = p.pension)
-    wgrid = getproperty.(cell_array(comp_layout)[:, 1, 1, 1], :wealth)
+    wgrid = getproperty.(cell_array(start_layout(chain))[:, 1, 1, 1], :wealth)
 
-    # Backward induction — V_{N+1} = 0; warm-glow bequest is inside the exit stage #
-    #----------------------------------------------------------------------------#
-    V_next = zeros(nw, nh, 1, 1)
-    for a in N:-1:1
-        V_next = copy(backward!(comp[a], V_next, env_age(a)))
-    end
-    V_finite = all(isfinite, V_next)
-
-    # Forward cohort simulation — newly-retired at age 1, mass shrinks with age #
-    #-------------------------------------------------------------------------#
-    π0   = dfj_health_stationary(p)
-    iw   = argmin(abs.(wgrid .- p.w_init))         # nearest grid node to the initial assets
-    Λ_enter = zeros(nw, nh, 1, 1)
+    # Newborns: newly-retired at age 1, assets at the nearest grid node #
+    #------------------------------------------------------------------#
+    π0 = dfj_health_stationary(p)
+    iw = argmin(abs.(wgrid .- p.w_init))
+    Λ_0 = zeros(nw, nh, 1, 1)
     @views for j in 1:nh
-        Λ_enter[iw, j, 1, 1] = π0[j]
+        Λ_0[iw, j, 1, 1] = π0[j]
     end
+    V_T = zeros(nw, nh, 1, 1)                       # no continuation beyond the last age
 
-    Λ_stack       = zeros(nw, nh, N)
-    mass_by_age   = zeros(N)
-    age_mean_wlth = zeros(N)
+    # Backward over ages, then the cohort forward through the mortality leak #
+    #-----------------------------------------------------------------------#
+    res = solve_transition_given_env_path!(chain, [env_age(a) for a in 1:N]; Λ_0, V_T)
+
+    V_finite      = all(isfinite, res.V_path[1])
+    mass_by_age   = [only(m.surviving_mass) for m in res.moments_path]
+    age_mean_wlth = [only(m.mean_wealth) / max(mass, eps())
+                     for (m, mass) in zip(res.moments_path, mass_by_age)]
+
+    Λ_stack = zeros(nw, nh, N)
     for a in 1:N
-        Λ_stack[:, :, a] .= dropdims(Λ_enter; dims = (3, 4))
-        mass_by_age[a]    = sum(Λ_enter)
-        age_mean_wlth[a]  = mass_by_age[a] > 0 ?
-            sum(wgrid .* vec(sum(Λ_stack[:, :, a]; dims = 2))) / mass_by_age[a] : 0.0
-        Λ_enter = copy(forward!(comp[a], Λ_enter))
+        Λ_stack[:, :, a] .= dropdims(res.Λ_path[a]; dims = (3, 4))
     end
 
     if verbosity > 0
@@ -78,7 +72,7 @@ function dfj_solve(p = dfj_params; verbosity = 1)
         end
     end
 
-    return (; V = V_next, Λ = Λ_stack, mass_by_age,
+    return (; V = res.V_path[1], Λ = Λ_stack, mass_by_age,
               age_mean_wealth = age_mean_wlth, V_finite)
 end
 

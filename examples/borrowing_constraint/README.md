@@ -48,7 +48,7 @@ The natural API for a **state-dependent** limit (the per-income natural limit
 masks infeasible cells with `−Inf`. It does not work here:
 
 1. **The `−Inf` breaks VFI convergence.** The fixed-point loop
-   (`src/outer_loop/outer_loop_internal.jl:65`) measures
+   (`src/outer_loop/outer_loop_internal.jl:48`) measures
    `diff = maximum(abs, V_new .- V)`. Once a cell holds a steady `−Inf`,
    `V_new − V = −Inf − (−Inf) = NaN`, so `maximum(abs, …) = NaN` and
    `while diff > tol` is `NaN > tol = false`: iteration **terminates after 2

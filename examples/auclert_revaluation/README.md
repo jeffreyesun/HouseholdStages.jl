@@ -13,8 +13,7 @@ IncomeShock ∘ Revalue ∘ IncomeReceipt ∘ ConsumptionSavings
   = MarkovStage(:income)
   ∘ WealthChangeStage(wealth_post = (; wealth, env) ->
                         wealth + (env.q - env.q_last)*wealth)   # Fisher revaluation
-  ∘ IncomeStage(wealth_post = (; wealth, income, env) ->
-                  (1 + env.r)*wealth + env.w*income)
+  ∘ IncomeStage                                          # (1 + r)·wealth + w·income
   ∘ ConsumptionSavingsStage(β)
 ```
 
@@ -36,9 +35,9 @@ revaluation law — still a pure composition of exported stages.
 
 ## Outer layer (example-side) — the channel demonstration
 
-`steady_state.jl` solves the SS (revaluation inert), then runs a one-pass
-demonstration at a perturbed price `q = q_last·(1 + dq)` using only the public
-stage verbs (`backward!`, `forward!`):
+`steady_state.jl` solves the SS (revaluation inert), then runs a one-period
+demonstration at a perturbed price `q = q_last·(1 + dq)` through
+`solve_transition_given_env_path!`, reading the block's `A_mean` moment:
 
 1. **Analytic aggregate transfer** `∫ (q − q_last)·wealth dΛ_ss =
    (q − q_last)·A_mean` — the Fisher redistribution to asset holders.
@@ -53,8 +52,8 @@ The full MIT-shock transition path is outer-loop machinery (not built here).
 julia --startup-file=no --project=. examples/auclert_revaluation/steady_state.jl
 ```
 
-Result (defaults, +5% price move): SS `A_mean ≈ 4.13` with revaluation inert
-(mean-wealth check matches exactly); analytic transfer `0.207`; one-pass Δ
+Result (defaults, +5% price move): SS `A_mean ≈ 4.13` with revaluation inert;
+analytic transfer `0.207`; one-pass Δ
 next-period mean wealth `0.198`, ratio `0.96`. The < 1 ratio is the
 within-period MPC out of the revaluation windfall — the redistribution channel
 at work.

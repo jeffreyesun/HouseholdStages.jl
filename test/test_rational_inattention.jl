@@ -1,5 +1,6 @@
 using Test
 using HouseholdStages
+include("readers.jl")
 
 # Rational inattention as a COMPOSITION (not a stage). The canonical Matějka–McKay
 # (2015) static Shannon-cost discrete choice IS a generalized logit:
@@ -23,19 +24,22 @@ Build the rational-inattention composition `LogitChoice(ε=λ) ∘ UtilityStage(
 with the log attention-prior read from `env.q` so the outer loop can converge it.
 
 The per-action amenity `λ·log q(a)` is a dep closure on the (runtime-named) choice axis reading the
-env-supplied prior `env.q` at the axis's grid value; it rides a `DepClosure` carrying `(choice_axis, :env)`
-for the Sources path.
+env-supplied prior `env.q` at the axis's grid value. The axis is named at runtime, so a closure's
+declared kwargs cannot name it: the amenity rides a `RuntimePayload` with the axis name and
+env-dependence in its type.
 """
 ri_composition(layout; choice_axis, λ) =
     LogitChoiceStage(layout; axis = choice_axis, cost_matrix = zeros(_ri_n(layout, choice_axis), _ri_n(layout, choice_axis)), ε = λ) ∘
-    UtilityStage(layout; utility = HouseholdStages.DepClosure(nt -> λ * log(nt.env.q[nt[choice_axis]]), (choice_axis,), true))
+    UtilityStage(layout; utility = HouseholdStages.RuntimePayload{(choice_axis, :env), true}(
+        nt -> λ * log(nt.env.q[nt[choice_axis]])))
 
 _ri_n(layout, choice_axis) = axissize(layout.axes[axis_position(layout, choice_axis)])
+
 
 # Per-origin choice probabilities from the logit sub-stage (`stages[1]` of the chain). On a
 # choice-axis-only layout that is the `(origin, dest)` matrix `P[i, j]`; for a zero-cost logit the
 # choice weights are ≡ 1, so it is just the softmax over the destination weights.
-_ri_prob(chain) = choice_probabilities(chain.buffer.stages[1])
+_ri_prob(chain) = logit_probs(chain.buffer.stages[1])
 
 @testset "RI composition — reproduces the Matějka–McKay option value (env prior)" begin
     # Three actions; the RI value with prior q and payoff (carried in V_end) is
@@ -85,6 +89,11 @@ end
     V_out = randn(3, 3)                                # (w, a)
     V_in  = copy(backward!(chain, V_out, (q = q,)))
 
+    # The action→outcome leg is a row-stochastic logit scatter, so the forward conserves mass.
+    Λ_in  = rand(3, 3); Λ_in ./= sum(Λ_in)
+    Λ_out = copy(forward!(chain, Λ_in))
+    @test isapprox(sum(Λ_out), sum(Λ_in); atol = 1e-12)
+
     # (a) V_in == the LSE = λ·log Σ_a exp((λ·log q(a) + V_out[a])/λ) (cost = 0).
     LSE = similar(V_in)
     for s in 1:3, i in 1:n
@@ -97,7 +106,7 @@ end
     # sub-stage ran on the UtilityStage's output V_out + u (u on the choice axis), and
     # the chain V_in IS the logit's V_start, so r_logit = V_in − Kᵀ(V_out + u).
     logit = chain.buffer.stages[1]
-    π = choice_probabilities(logit)                      # π[s, i, j] over the (w, a) start layout
+    π = logit_probs(logit)                                # π[s, i, j] over the (w, a) start layout
     H = [-sum(π[s, i, j] * log(π[s, i, j]) for j in 1:n) for s in 1:3, i in 1:n]
 
     V_logit_out = V_out .+ reshape(u, 1, n)              # utility adds u on the choice axis
@@ -109,54 +118,9 @@ end
     Eπu = [sum(π[s, i, j] * u[j] for j in 1:n) for s in 1:3, i in 1:n]
     KtV = [sum(π[s, i, j] * V_out[s, j] for j in 1:n) for s in 1:3, i in 1:n]
     @test V_in ≈ KtV .+ Eπu .+ λ .* H atol = 1e-12
-end
 
-@testset "RI composition — duality + mass conservation" begin
-    layout = GriddedLayout(
-        :w => GriddedContinuous([0.0, 0.5, 1.0]),
-        :a => Discrete([1, 2]),
-    )
-    λ = 1.0
-    q = [0.6, 0.4]
-    chain = ri_composition(layout; choice_axis = :a, λ = λ)
-
-    env    = (q = q,)
-    V_out  = randn(3, 2)
-    Λ_in   = rand(3, 2); Λ_in ./= sum(Λ_in)
-
-    V_in  = copy(backward!(chain, V_out, env))
-    Λ_out = copy(forward!(chain, Λ_in))
-
-    # Mass conserved (the action→outcome is a row-stochastic logit scatter).
-    @test isapprox(sum(Λ_out), sum(Λ_in); atol = 1e-12)
-
-    # Duality with the chain's per-stage rewards: ⟨V_in,Λ_in⟩ = ⟨V_out,Λ_out⟩ + reward work.
-    # The utility (identity on Λ) and the logit (the only scatter) compose, so the
-    # standard chain duality ⟨V_in − r_eff, Λ_in⟩ = ⟨V_out, Λ_out⟩ holds, where the
-    # effective reward absorbs both u and the entropy. We verify it via the policy.
-    logit = chain.buffer.stages[1]
-    n = 2
-    π = choice_probabilities(logit)                      # π[s, i, j] over the (w, a) start layout
-    u = λ .* log.(q)
-    H = [-sum(π[s, i, j] * log(π[s, i, j]) for j in 1:n) for s in 1:3, i in 1:n]
-    Eπu = [sum(π[s, i, j] * u[j] for j in 1:n) for s in 1:3, i in 1:n]
+    # The same decomposition read against the distribution: the utility is identity on Λ and the
+    # logit is the only scatter, so ⟨V_in, Λ_in⟩ = ⟨V_out, Λ_out⟩ + ⟨E_π[u] + λH(π), Λ_in⟩.
     r_eff = Eπu .+ λ .* H
     @test isapprox(sum(V_in .* Λ_in), sum(V_out .* Λ_out) + sum(r_eff .* Λ_in); atol = 1e-12)
-end
-
-@testset "RI composition — uniform prior is a plain temperature-λ logit" begin
-    # With q ∝ 1 the log-prior is constant, so RI reduces to the temperature-λ
-    # logit with no shifter: value(i) = λ·log Σ_a exp(V_end[a]/λ).
-    layout = GriddedLayout(:a => Discrete([1, 2, 3]))
-    λ = 0.8
-    q = fill(1 / 3, 3)
-    chain = ri_composition(layout; choice_axis = :a, λ = λ)
-
-    V_end = Float64[0.1, 0.5, -0.3]
-    V_in  = copy(backward!(chain, V_end, (q = q,)))
-    # A uniform prior shifts the value by a constant λ·log(1/3); the *choice*
-    # probabilities are the plain logit, and the value differs from the
-    # no-prior logit only by that constant.
-    plain = [λ * log(sum(exp(V_end[a] / λ) for a in 1:3)) for _ in 1:3]
-    @test V_in ≈ plain .+ λ * log(1 / 3) atol = 1e-12
 end

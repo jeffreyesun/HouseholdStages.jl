@@ -115,7 +115,7 @@ function kmp_household(p = kmp_params)
         :employment => Discrete(p.e_grid),
     )
 
-    shock   = MarkovStage(layout; axis = :employment, transition_matrix = p.P_e)
+    shock   = MarkovStage(layout; axis = :employment, transition_matrix = p.P_e')
     receipt = IncomeStage(layout;
         wealth_post = (; wealth, employment, env) -> (1 + env.r) * wealth +
             employment * env.w * (1 - env.τ) + (1 - employment) * env.ρ * env.w,
@@ -123,15 +123,14 @@ function kmp_household(p = kmp_params)
     )
     savings = ConsumptionSavingsStage(layout;
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)),
+        utility = (; c) -> u_crra(c, Val(p.σ)),
         axis    = :wealth,
     )
 
     hh = shock ∘ receipt ∘ savings
-    return define_moments!(hh;
-        K_supplied   = at_end(integrand = :wealth, reduce = sum),
-        unemployed_a = at_end(integrand = (; wealth, employment) -> employment == 0 ? wealth : 0.0,
-                              reduce = sum),
+    return moments_at_end(hh;
+        K_supplied   = :wealth,
+        unemployed_a = (; wealth, employment) -> employment == 0 ? wealth : 0.0,
     )
 end
 

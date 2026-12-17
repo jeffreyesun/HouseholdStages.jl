@@ -30,7 +30,7 @@
 # Members differ in CRRA curvature (`σ_A ≠ σ_B`), so even with a fixed weight
 # the household's effective curvature is a member-weighted blend — the
 # collective content. `u_crra` masks `c ≤ 0` (hence both member shares ≤ 0)
-# to `-Inf`. No extra `utility_axes` are needed.
+# to `-Inf`. The utility declares no axes beyond `c`.
 #
 # We deliberately build ONLY the fixed-weight (full-commitment) version. The
 # evolving-weight / limited-commitment collective model (Mazzocco 2007;
@@ -78,7 +78,8 @@ Build the moment-attached collective-household block
 splits the chosen common consumption `c` by the sharing rule and evaluates the
 fixed-Pareto-weight objective `μ·u_A(s·c) + (1−μ)·u_B((1−s)·c)`, turning the
 Aiyagari spine into a single-planner collective household. Attaches the
-aggregate-wealth moment `K_supplied = ∫ wealth dΛ`.
+aggregate-wealth moment `K_supplied = ∫ wealth dΛ` and the mass at the top
+wealth node `top_mass`.
 """
 function collective_household(p = collective_params)
     layout = GriddedLayout(
@@ -86,21 +87,22 @@ function collective_household(p = collective_params)
         :income => Discrete(p.y_grid),
     )
 
-    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y)
+    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y')
     receipt = IncomeStage(layout)            # (1+r)·b + w·y
     savings = ConsumptionSavingsStage(layout;
         β       = p.β,
         # Collective felicity: Pareto-weighted sum of the two members'
         # utilities over their shares of the common consumption c.
-        utility = (cell, c) ->
+        utility = (; c) ->
             p.μ * u_crra(p.s * c, Val(p.σ_A)) +
             (1 - p.μ) * u_crra((1 - p.s) * c, Val(p.σ_B)),
     )
 
-    hh = shock ∘ receipt ∘ savings
-    return define_moments!(hh;
-        K_supplied = at_end(integrand = :wealth, reduce = sum),
-    )
+    hh    = shock ∘ receipt ∘ savings
+    w_top = last(axis_grid(layout, :wealth))
+    return moments_at_end(hh;
+        K_supplied = :wealth,
+        top_mass   = (; wealth) -> wealth == w_top ? 1.0 : 0.0)
 end
 
 

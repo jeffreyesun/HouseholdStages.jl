@@ -98,8 +98,8 @@ const risk_shifting_params = RiskShiftingParams()
 Build the risk-shifting household block
 `OccShock ∘ Receipt ∘ Savings ∘ Gamble ∘ LimitedLiability`, with
 `mean_wealth = ∫ wealth dΛ` attached (the carried collateral after the
-limited-liability floor — robustly `≥ a_floor`). Five existing stages, no
-bespoke household stage.
+limited-liability floor — robustly `≥ a_floor`) and the seated project risk
+read as the `risk` policy. Five existing stages, no bespoke household stage.
 """
 function risk_shifting_household(p = risk_shifting_params)
     layout = GriddedLayout(
@@ -108,7 +108,7 @@ function risk_shifting_household(p = risk_shifting_params)
     )
 
     # Persistent entrepreneurial-productivity shock.
-    occshock = MarkovStage(layout; axis = :z, transition_matrix = p.P_z)
+    occshock = MarkovStage(layout; axis = :z, transition_matrix = p.P_z')
 
     # Per-period cash injection so the stationary distribution spreads.
     receipt = WealthChangeStage(layout;                                  # defaults: (; axis = :wealth)
@@ -117,16 +117,18 @@ function risk_shifting_household(p = risk_shifting_params)
     # Choose the stake a' carried into the project (consumption-savings).
     savings = ConsumptionSavingsStage(layout;
         β               = p.β,
-        utility         = (cell, c) -> u_crra(c, Val(p.σ)))
-        # defaults: (; axis = :wealth, skip_monotonicity_check = false, utility_axes = nothing)
+        utility         = (; c) -> u_crra(c, Val(p.σ)))
+        # defaults: (; axis = :wealth, skip_monotonicity_check = false)
 
     # The project gamble: stake a' → a'·(R_f + θ·(μ_x + σ_x·Z)), the Gaussian
     # excess moment-matched to the (succeed, fail) pair {R_up − R_f w.p. p_up,
     # R_dn − R_f}. Mean-neutral ⇒ convexity drives θ.
     μx = p.p_up * (p.R_up - p.R_f) + (1 - p.p_up) * (p.R_dn - p.R_f)     # 0.02
     σx = sqrt(p.p_up * (1 - p.p_up)) * abs(p.R_up - p.R_dn)              # 0.59
-    gamble = GaussianLoadingStage(layout;                                   # defaults: (; axis = :wealth, loading_bounds = (0.0, 1.0), cost = (θ; env) -> 0.0)
-        anchor = p.R_f, increment_mean = μx, increment_sd = σx)
+    gamble = with_moments(
+        GaussianLoadingStage(layout;                                        # defaults: (; axis = :wealth, loading_bounds = (0.0, 1.0), cost = (θ; env) -> 0.0)
+            anchor = p.R_f, increment_mean = μx, increment_sd = σx);
+        risk = policy((; cell) -> cell.θstar))
 
     # Limited liability / outside option: a failed gamble cannot drop wealth
     # below a_floor. z also scales realized wealth, so productivity compounds.
@@ -134,13 +136,8 @@ function risk_shifting_household(p = risk_shifting_params)
         wealth_post = (; z, wealth, env) -> max(z * wealth, env.a_floor))
 
     hh = occshock ∘ receipt ∘ savings ∘ gamble ∘ liability
-    return define_moments!(hh; mean_wealth = at_end(integrand = :wealth, reduce = sum))
+    return moments_at_end(hh; mean_wealth = :wealth)
 end
-
-"The `GaussianLoadingStage` leaf — its seated `policy` is the project-risk choice `θ*(x)`.
-(Index 5, not 4: the upstream `ConsumptionSavingsStage` expands to `argmax ∘ TimeDiscounting`,
-inserting the discount leaf just before `gamble`.)"
-risk_shifting_gamble_stage(hh) = hh.buffer.stages[5]
 
 
 # Exogenous environment (plain function, no AbstractBlock) #

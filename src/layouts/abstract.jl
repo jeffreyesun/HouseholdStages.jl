@@ -5,7 +5,7 @@
 #----------------------#
 # An axis representation carries only its grid or levels; the axis name lives in the layout.
 
-"Supertype for axis representations."
+"An axis representation: the grid or levels one state axis is discretised on; the layout holding it names it."
 abstract type AxisRep end
 
 "A continuous (interpolated) state axis, backed by a numeric grid."
@@ -37,11 +37,11 @@ function GriddedContinuous(lo::Real, hi::Real, n::Int;
     end
 end
 
-"Number of cells along the axis."
+"The number of grid points or levels of an axis representation."
 axissize(r::GriddedContinuous) = length(r.grid)
 axissize(r::Discrete)          = length(r.levels)
 
-"The axis's coordinate values (grid points or levels)."
+"The grid points or levels of an axis representation."
 axisvalues(r::GriddedContinuous) = r.grid
 axisvalues(r::Discrete)          = r.levels
 
@@ -51,21 +51,19 @@ Base.:(==)(a::Discrete, b::Discrete)                   = a.levels == b.levels
 Base.hash(r::GriddedContinuous, h::UInt) = hash(r.grid,   hash(:GriddedContinuous, h))
 Base.hash(r::Discrete, h::UInt)          = hash(r.levels, hash(:Discrete, h))
 
+"The representation at precision `F`; integer and symbol levels pass through."
+_retype_axis(r::GriddedContinuous, ::Type{F}) where {F} = GriddedContinuous(collect(F, r.grid))
+_retype_axis(r::Discrete{<:AbstractFloat}, ::Type{F}) where {F} =
+    (l = collect(F, r.levels); allunique(l) || error("Discrete levels $(r.levels) collide at $F."); Discrete(l))
+_retype_axis(r::AxisRep, ::Type) = r
+
 # Layout supertype + representation stubs #
 #-----------------------------------------#
 
 "A representation of the state space: how the value function's axes are discretised."
 abstract type AbstractLayout end
 
-#TODO Neither representation is implemented; they are declared so stage methods can dispatch on them.
-"A gridded layout that also carries value derivatives at each knot."
-struct GriddedWithDerivativesLayout{Names, Axes<:Tuple} <: AbstractLayout
-    axes :: Axes
-end
-"A moving-knot grid whose knots are part of the representation."
-struct DynamicGridLayout{Names, Axes<:Tuple} <: AbstractLayout
-    axes :: Axes
-end
+Base.eltype(::Type{L}) where {L<:AbstractLayout} = error("eltype($L): this layout type declares no precision.")
 
 "Persistent build storage for a stage between its two boundary layouts; `nothing` unless the stage declares some."
 allocate_cache(spec, ::Type, ::AbstractLayout, ::AbstractLayout) = nothing

@@ -4,4 +4,4 @@ Marginalise `axis` away — a [`MarkovStage`](@ref) onto a single level of `axis
 """
 ForgetfulSumStage(start_layout::GriddedLayout; axis::Symbol) =
     MarkovStage(start_layout, resize_axis(start_layout, axis, 1); axis = axis,
-                transition_matrix = ones(Float64, _axis_size(start_layout, axis), 1))
+                transition_matrix = ones(eltype(start_layout), 1, _axis_size(start_layout, axis)))

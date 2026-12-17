@@ -21,7 +21,7 @@ function diagnostic_steady_state(p = diagnostic_params; θ = p.θ, verbosity = 1
     hh  = diagnostic_household(p; θ)
     env = diagnostic_env(p)
     res = solve_steady_state_given_env!(hh, env)
-    m   = compute_moments(hh, res.Λ, env)
+    m   = res.moments
 
     if verbosity > 0
         @printf "  θ = %.2f : ΣΛ = %.6f, A_mean = %.4f  (VFI %d, Λ %d)\n" θ sum(res.Λ) m.A_mean res.history.vfi_iters res.history.lambda_iters

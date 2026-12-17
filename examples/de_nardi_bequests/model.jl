@@ -7,10 +7,9 @@
 # to the next, forming a DYNASTY whose stationary wealth distribution has a
 # fatter top tail than a model without bequests.
 #
-# The household block is **one existing library object** — a `replicate_age`
-# of a `∘`-chain of EXPORTED stages, exactly the catalog decomposition:
+# The solved household block is one age-slice `∘`-chain of EXPORTED stages:
 #
-#   replicate_age(IncomeShock ∘ Receipt ∘ ConsumptionSavings ∘ Exit, N; axis=:age)
+#   IncomeShock ∘ Receipt ∘ ConsumptionSavings ∘ Exit
 #
 # Each age-slice is:
 #   IncomeShock — `MarkovStage` on the persistent earnings state.
@@ -23,19 +22,23 @@
 #                 the cohort (mass leaks — that is mortality). The warm-glow
 #                 bequest `b(a') = φ·u(a'+κ)` is the value of leaving assets `a'`.
 #
-# `replicate_age` requires identical age-slices, so exit applies at EVERY age via
-# an env-dependent survival closure `s(env.age)` (accidental bequests at every
-# age, not only the terminal one). All age slices are structurally one chain; the
-# age only enters through the per-age `env`.
+# Exit applies at EVERY age via an env-dependent survival closure `s(env.age)`
+# (accidental bequests at every age, not only the terminal one); the age only
+# enters through the per-age `env`. The N-fold product `replicate_across` of the
+# chain, `de_nardi_household`, is built for the product-over-regridding-chains
+# construction test in `test/test_example_de_nardi_bequests.jl`; the driver solves
+# the age chain.
 #
-# What is example-side (and allowed): the FINITE-HORIZON DRIVER plus the DYNASTIC
-# CLOSURE, both in `steady_state.jl`. A `ProductStage`'s `backward!` runs each age
-# independently, so the life-cycle solve is a backward sweep `a = N…1` threading
-# each age's continuation into the previous, then a forward cohort sweep `a = 1…N`.
-# The dynasty is closed by an OUTER loop: the cross-age distribution of assets
-# bequeathed by the dying must equal the assets newborns inherit — a fixed point
-# in the newborn inherited-wealth distribution `g`, seeded each pass through an
-# `EntryStage(entry = g)`. Returns are exogenous (partial equilibrium).
+# What is example-side (and allowed): the DYNASTIC CLOSURE in `steady_state.jl`.
+# The within-cohort backward and forward passes are the package's:
+# `solve_transition_given_env_path!` runs the age-slice chain down `a = N…1` to
+# seat the policies and pushes the newborn cohort up `a = 1…N`, each age on its
+# own env. The exit stage's `bequest_w` `at_start` moment reports the assets the
+# dying bequeath. The dynasty is closed by an OUTER loop: the cross-age
+# distribution of assets bequeathed by the dying must equal the assets newborns
+# inherit — a fixed point in the newborn inherited-wealth distribution `g`,
+# seeded each pass through an `EntryStage(entry = g)`. Returns are exogenous
+# (partial equilibrium).
 
 using HouseholdStages
 
@@ -124,16 +127,17 @@ end
 #--------------------------#
 
 """
-The De Nardi household block: `replicate_age(IncomeShock ∘ Receipt ∘
-ConsumptionSavings ∘ Exit, N; axis = :age)` with a `mean_wealth` moment attached.
-The within-period chain and the `(wealth, income, exiting, age)` layout are inlined;
-`:exiting` is the size-1 axis the exit composite grows `1 → 2 → 1`, `:age` the size-1
-axis `replicate_age` grows to `N`. Survival rides the per-age `env` (`s(env.age)`),
-so every age-slice is the SAME chain. The bequest is the warm-glow `φ·u_crra(a'+κ)`
-over the assets `a'` left behind. The finite-horizon sweep + dynastic closure live in
-`steady_state.jl`.
+The De Nardi age-slice chain: `MarkovStage(:income) ∘ WealthChangeStage(receipt) ∘
+ConsumptionSavingsStage ∘ ExogenousExit`, on the `(wealth, income, exiting, age)`
+layout with `:age` at size 1. `:exiting` is the size-1 axis the exit composite grows
+`1 → 2 → 1`. Survival rides the per-age `env` (`s(env.age)`), so one built slice
+serves every age; the driver supplies the age path. The exit stage carries the
+`bequest_w` `at_start` moment: the wealth marginal of the dying fraction of the
+cohort reaching it, with the whole final cohort counted as dying (there is no age
+N+1). The chain carries the start-side `mass`, `wealth_total` and `wealth_marginal`
+moments the dynastic driver reports per age.
 """
-function de_nardi_household(p = de_nardi_params)
+function de_nardi_age_chain(p = de_nardi_params)
     layout = GriddedLayout(
         :wealth  => GriddedContinuous(p.w_min, p.w_max, p.N_w; spacing = :log),
         :income  => Discrete(p.ε_grid),
@@ -141,21 +145,34 @@ function de_nardi_household(p = de_nardi_params)
         :age     => Discrete([1]),
     )
 
-    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_ε)
+    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_ε')
     receipt = WealthChangeStage(layout;
         wealth_post = (; wealth, income, env) -> (1 + env.r) * wealth + env.y * income)
     savings = ConsumptionSavingsStage(layout;
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)),
+        utility = (; c) -> u_crra(c, Val(p.σ)),
     )
     # Warm-glow bequest over the assets `a'` carried into death; env-independent
     # (the exit composite materialises it once, against the wealth grid).
-    exit = ExogenousExit(layout;
-        survival = (; env) -> dn_survival(env.age, p),
-        bequest  = (; wealth) -> p.φ * u_crra(wealth + p.κ, Val(p.σ)),
-    )
+    exit = with_moments(ExogenousExit(layout;
+            survival = (; env) -> dn_survival(env.age, p),
+            bequest  = (; wealth) -> p.φ * u_crra(wealth + p.κ, Val(p.σ)));
+        bequest_w = at_start((; env) -> env.age < p.N ? 1 - dn_survival(env.age, p) : 1.0;
+                             by = :wealth))
 
-    age_chain = shock ∘ receipt ∘ savings ∘ exit
-    hh = replicate_age(age_chain, p.N; axis = :age)
-    return define_moments!(hh; mean_wealth = at_end(integrand = :wealth, reduce = sum))
+    hh = shock ∘ receipt ∘ savings ∘ exit
+    return with_moments(hh;
+        mass            = at_start(1.0),
+        wealth_total    = at_start(:wealth),
+        wealth_marginal = at_start(1.0; by = :wealth))
+end
+
+"""
+The De Nardi N-fold product: `replicate_across(de_nardi_age_chain(p), :age, p.N)`, one
+independent age slice per level of `:age`. `:age` is the size-1 axis `replicate_across`
+grows to `N`. `test/test_example_de_nardi_bequests.jl` builds it to exercise the
+product-over-regridding-chains construction; `steady_state.jl` solves the age chain.
+"""
+function de_nardi_household(p = de_nardi_params)
+    return replicate_across(de_nardi_age_chain(p), :age, p.N)
 end

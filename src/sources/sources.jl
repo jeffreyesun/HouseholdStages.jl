@@ -1,161 +1,127 @@
-# Primal reads #
-#--------------#
+"A closure's declared axes and env-dependence, read from its signature once per closure type; a multi-method, positional or slurping shape is refused by name."
+declared_names_env(closure; drop::Tuple = (), prefix::Tuple = ()) =
+    get!(() -> _declared_names_env(closure, drop, prefix), _SIGNATURES, (typeof(closure), drop, prefix))
 
-"The plain value of `x`, from the bottom of a nested `Dual`; the identity on any other `Real`."
-@inline _frz(x::ForwardDiff.Dual) = _frz(ForwardDiff.value(x))
-@inline _frz(x::Real)             = x
+const _SIGNATURES = Dict{Tuple{DataType, Tuple, Tuple}, Tuple{Tuple, Bool}}()
 
-"`env` with every numeric entry stripped to its plain value; a non-`NamedTuple` `env` passes through untouched."
-_frz_env(env::NamedTuple) = map(_frz_entry, env)
-_frz_env(env) = env
-
-"One `env` entry stripped to its plain value, recursing into nested `NamedTuple`s and arrays."
-@inline _frz_entry(v::Real)                                = _frz(v)
-@inline _frz_entry(v::NamedTuple)                          = _frz_env(v)
-@inline _frz_entry(v::AbstractArray{<:ForwardDiff.Dual})   = _frz.(v)
-@inline _frz_entry(v)                                      = v
-
-"Whether buffers of eltype `T` carry ForwardDiff derivatives; `false` for any other eltype."
-carries_tangents(::Type)                      = false
-carries_tangents(::Type{<:ForwardDiff.Dual})  = true
-
-"""
-The underlying primal float type of `T`, peeling any ForwardDiff tangent lanes: `Float64 -> Float64`,
-`Float32 -> Float32`, `Dual{tag,V,N} -> primal_eltype(V)`. Coordinate grids collect at this type so
-they track the model's working precision while staying tangent-free — a `Dual` grid would collide the
-continuous solvers' nested-Dual probe tags.
-"""
-primal_eltype(::Type{T}) where {T} = T
-primal_eltype(::Type{T}) where {T<:ForwardDiff.Dual} = primal_eltype(ForwardDiff.valtype(T))
-
-"""
-Refuse a field fill that would seat a tangent-carrying value (`Src`) into a buffer that cannot hold
-one (`Dst`). The type-level branch folds away unless a `Dual` value reaches a plain buffer — the
-signature of pushing a `Dual` through `env` into a block built at a non-`Dual` eltype. Differentiation
-goes through a block rebuilt at the Dual eltype: `lift_jacobian(stage)` or `with_eltype(stage, T)`.
-"""
-@inline function _assert_seatable_fill(::Type{Src}, ::Type{Dst}) where {Src, Dst}
-    carries_tangents(Src) && !carries_tangents(Dst) && error(
-        "HouseholdStages: a field fill produced a $(Src) value for a buffer of eltype $(Dst), which " *
-        "cannot carry ForwardDiff tangents. A Dual reached a block built at a non-Dual eltype — the " *
-        "usual cause is feeding a Dual through `env` into a block that was built at $(Dst). To " *
-        "differentiate, rebuild the block at the Dual eltype first: `lift_jacobian(stage)` or " *
-        "`with_eltype(stage, T)`, then seed the tangents there.")
-    return nothing
-end
-
-# Closure dependency discovery: a closure's declared keyword names are its deps — a layout axis name,
-# `:env`, or a stage-specific role the caller passes in `reserved`.
-
-"The level/grid count along the named axis."
-_axis_size(layout::GriddedLayout, a::Symbol) = axissize(layout.axes[axis_position(layout, a)])
-
-"Reshape grid `v` to a rank-`N` tuple with its length at dim `k`, 1 elsewhere."
-_reshape_singleton(v, k::Int, ::Val{N}) where {N} =
-    reshape(v, ntuple(i -> i == k ? length(v) : 1, Val(N)))
-
-"The declared kwargs of a single-method closure. Errors on a multi-method closure or a `; kwargs...` slurp."
-function _closure_kwargs_raw(closure)
+function _declared_names_env(closure, drop::Tuple, prefix::Tuple)
     ms = collect(methods(closure))
-    length(ms) == 1 ||
-        error("dependency closure must have a single method; got $(length(ms)).")
-    kws = Base.kwarg_decl(first(ms))
+    fieldcount(first(ms).sig) > 1 &&
+        error("dependency closure takes positional arguments; declare its deps as keyword arguments — `(; dep…[, env]) -> …`.")
+    length(ms) == 1 || error("dependency closure must have a single method; got $(length(ms)).")
+    kws = Tuple(Base.kwarg_decl(first(ms)))
     any(k -> endswith(String(k), "..."), kws) &&
         error("dependency closure slurps keyword args (`; kwargs...`); declare the explicit deps.")
-    return Tuple(kws)
+    env  = :env in kws
+    axes = Tuple(filter(n -> n !== :env && !(n in drop), kws))
+    check_env_read_if_declared(closure)
+    return ((prefix..., axes...), env)
 end
 
-"Dep axes from a closure's declared `kws`: drop the `reserved` roles and `:env`, and return the rest in layout order."
-function _closure_deps_from_kwargs(kws::Tuple, names::NTuple{N, Symbol}; reserved::Tuple = ()) where {N}
-    deps = filter(k -> !(k in reserved) && k != :env, kws)
-    for a in deps
-        a in names ||
-            error("dependency closure kwarg `$a` is not a layout axis ($(names)), `:env`, nor reserved $(reserved).")
-    end
-    return Tuple(a for a in names if a in deps)
+# The sources #
+#-------------#
+
+"A marker naming an `env` field a spec field resolves from."
+struct FromEnv
+    key :: Symbol
 end
 
-"The dep axes a closure varies along, in the order `dep_layout` names them."
-_closure_deps(closure, dep_layout::GriddedLayout; reserved::Tuple = ()) =
-    _closure_deps_from_kwargs(_closure_kwargs_raw(closure), axisnames(dep_layout); reserved)
+"A spec field's value at `env`: a literal passes through, a `FromEnv` marker is looked up."
+resolve(val, env)            = val
+resolve(fe::FromEnv, env)    = env[fe.key]
+# A `FromEnv` marker survives a resolve with no env.
+resolve(fe::FromEnv, ::Nothing) = fe
 
-"Whether a closure declares the `:env` kwarg."
-_closure_env_dep(closure) = :env in _closure_kwargs_raw(closure)
+_source_names_env(p::Function) = declared_names_env(p)
+_source_names_env(::FromEnv) = ((), true)
+_source_names_env(::Any)     = ((), false)
 
-"Whether `fn` declares an `env` kwarg; `false` for `nothing`, an absent optional sub-closure."
-function _reads_env_declared(fn)
-    fn === nothing && return false
-    try
-        return _closure_env_dep(fn)
-    catch e
-        error("HouseholdStages: could not introspect the env-dependence of a user closure " *
-              "($(fn)). Write it as a SINGLE-method closure with explicit keyword args — no " *
-              "`; kwargs...` slurp and no multiple methods — e.g. `(cell, c; env) -> …` (reads env) " *
-              "or `(cell, c) -> …` (does not). Underlying: $(e)")
-    end
-end
-
-# Refill instrumentation (opt-in) #
-#---------------------------------#
-# A module-level count of field fills, bumped once per `fill_field!` or `fill_scalar_field!` call.
-const REFILL_COUNT = Ref(0)
-
-"Reset the field-refill counter to zero, before a measured run."
-reset_refill_count!() = (REFILL_COUNT[] = 0)
-
-"The number of matrix and scalar field fills since the last reset."
-refill_count() = REFILL_COUNT[]
-
-# Dynamic-axis dep closures #
-#---------------------------#
-
-"""
-A dep closure whose declared axes are chosen at runtime: `f` takes the evaluated `NamedTuple`
-(reading `nt.<axis>` and `nt.env`), with the axis names and env-dependence in the type parameters.
-"""
-struct DepClosure{Axes, Env, F} <: Function
+"A payload taking one `NamedTuple` of its declared names — the dep axes and, when read, `env` — in `Names` order."
+struct RuntimePayload{Names, Env, F} <: Function
     f :: F
 end
 
-DepClosure(f, axes::NTuple{N, Symbol}, env::Bool) where {N} = DepClosure{axes, env, typeof(f)}(f)
+RuntimePayload{Names, Env}(f::F) where {Names, Env, F} = RuntimePayload{Names, Env, F}(f)
 
-(c::DepClosure)(; kwargs...) = c.f(values(kwargs))
-# A payoff on a transition takes the operative axis's before and after grid values positionally.
-(c::DepClosure)(before, after; kwargs...) = c.f(before, after, values(kwargs))
+RuntimePayload(f, names::Tuple, env::Bool) = RuntimePayload{env ? (names..., :env) : names, env}(f)
 
-_closure_kwargs_raw(::DepClosure{Axes, Env}) where {Axes, Env} = Env ? (Axes..., :env) : Axes
-_closure_env_dep(::DepClosure{Axes, Env}) where {Axes, Env} = Env
+(p::RuntimePayload{Names})(; kwargs...) where {Names} = p.f(NamedTuple{Names}(map(k -> kwargs[k], Names)))
+
+_source_names_env(::RuntimePayload{Names, Env}) where {Names, Env} = (Tuple(filter(!=(:env), Names)), Env)
+_dep_closure(::RuntimePayload) = nothing
+
+_sel(::Val{Names}, nt::NamedTuple) where {Names} = NamedTuple{Names}(nt)
+
+"One user parameter, its declared names and env-dependence in the type domain; `Shape` `:scalar`, or `:matrix` for one `M[after, before]` block per dep combination."
+struct Source{Shape, Deps, Env, P}
+    payload :: P
+end
+
+Source{Shape, Deps, Env}(payload::P) where {Shape, Deps, Env, P} =
+    Source{Shape, Deps, Env, P}(payload)
+
+function Source{Shape}(payload) where {Shape}
+    names, env = _source_names_env(payload)
+    return Source{Shape, names, env}(payload)
+end
+Source{Shape}(s::Source{Shape}) where {Shape} = s
 
 # The Sources API #
 #-----------------#
-# A stage describes a matrix or scalar array by a *source*: a constant, a `FromEnv(:key)`, a dep
-# closure `(; dep…[, env]) -> value`, or a `MappedField` wrapping one of these. `evaluate`,
-# `declared_deps`, `reads_env` and `dep_combos` are where those forms are told apart.
 
-"""
-Evaluate a source at one combination of its dep axes: a constant or `FromEnv` resolves against `env`,
-a dep closure is called with `combo`, a `NamedTuple` of axis ⇒ value, plus `env` if it declares it.
-"""
-evaluate(src, _combo, env) = resolve(src, env)
-evaluate(fn::Function, combo, env) = evaluate(fn, combo, env, Val(_closure_env_dep(fn)))
+"Evaluate a source at one dep combination: a constant or `FromEnv` resolves against `env`, a closure is called with `combo` and, if declared, `env`."
+evaluate(s::Source{Shape, Deps, Env}, combo, env) where {Shape, Deps, Env} =
+    _call(s.payload, combo, env, Val(Env))
 
-# The four-argument form carries the source's env-dependence as a `Val`, decided once per fill.
-evaluate(src, combo, env, ::Val) = evaluate(src, combo, env)
-evaluate(fn::Function, combo, env, ::Val{true})  = fn(; combo..., env)
-evaluate(fn::Function, combo, env, ::Val{false}) = fn(; combo...)
+_call(payload, _combo, env, ::Val) = resolve(payload, env)
+_call(fn::Function, combo, env, ::Val{true})  = fn(; combo..., env)
+_call(fn::Function, combo, env, ::Val{false}) = fn(; combo...)
+# A payload takes its `NamedTuple` as built, never splatted to keywords and gathered back.
+_call(p::RuntimePayload{Names}, combo, env, ::Val{true})  where {Names} = p.f(NamedTuple{Names}(merge(combo, (; env))))
+_call(p::RuntimePayload{Names}, combo, env, ::Val{false}) where {Names} = p.f(NamedTuple{Names}(combo))
 
-"The dep axes a source varies along, in the order `dep_layout` names them; `()` unless the source is a dep closure."
-declared_deps(::Any, ::GriddedLayout) = ()
-declared_deps(fn::Function, dep_layout::GriddedLayout) = _closure_deps(fn, dep_layout)
+declared_names(::Source{Shape, Deps}) where {Shape, Deps} = Deps
 
-"Whether a source reads `env`; an unrecognised source type answers `true`."
-reads_env(::Any) = true
-reads_env(::Union{Number, AbstractArray}) = false
-reads_env(fn::Function) = _closure_env_dep(fn)
-
-"Iterate `(idx, combo)` over the cartesian product of the dep grids: `idx` the trailing buffer index as a tuple, `combo` the `NamedTuple` of axis ⇒ grid value; one empty pair when there are no deps."
-function dep_combos(dep_layout::GriddedLayout, ::Val{deps}) where {deps}
-    grids = map(a -> axis_grid(dep_layout, a), deps)
-    return ((Tuple(ci), NamedTuple{deps}(map(getindex, grids, Tuple(ci))))
-            for ci in CartesianIndices(map(length, grids)))
+"The dep axes a source varies along, in layout order; a name neither an axis nor `reserved` is refused by name."
+function declared_deps(s::Source, dep_layout::GriddedLayout; reserved::Tuple = ())
+    names, kws = axisnames(dep_layout), declared_names(s)
+    bad = setdiff(kws, names, reserved, (:env,))
+    isempty(bad) ||
+        error("dependency closure kwarg `$(first(bad))` is not a layout axis $(names), `:env`, nor a reserved name $(reserved).")
+    return Tuple(a for a in names if a in kws && !(a in reserved))
 end
+
+reads_env(::Source{Shape, Deps, Env}) where {Shape, Deps, Env} = Env
+
+"The `env` keys a source reads, which `effective_env_slice` collects: a `FromEnv`'s key, the union over a payload's captures and a tuple's elements, none for a closure or a constant, and for a payload type defined elsewhere whatever its own method returns."
+env_keys(::Any)         = ()
+env_keys(fe::FromEnv)   = (fe.key,)
+env_keys(s::Source)     = env_keys(s.payload)
+env_keys(p::RuntimePayload) =
+    _flatmap(env_keys, ntuple(i -> getfield(p.f, i), fieldcount(typeof(p.f))))
+env_keys(ts::Tuple)     = _flatmap(env_keys, ts)
+
+"Warn when `closure` declares an `env` keyword its lowered body never mentions; a shape this cannot read goes unreported."
+function check_env_read_if_declared(closure)
+    mentions(x, k::Int) =
+        x isa Core.SlotNumber ? x.id == k :
+        x isa Expr            ? any(a -> mentions(a, k), x.args) :
+        x isa Core.GotoIfNot  ? mentions(x.cond, k) :
+        x isa Core.ReturnNode && isdefined(x, :val) && mentions(x.val, k)
+    # The body a keyword-argument shim forwards to: its one capture, or the global it names.
+    shim_body(fn) = fieldcount(typeof(fn)) == 1 ? getfield(fn, 1) : Base.bodyfunction(only(methods(fn)))
+
+    kws = try Base.kwarg_decl(only(methods(closure))) catch; return nothing end
+    :env in kws || return nothing
+    body = try only(code_lowered(shim_body(closure))) catch; return nothing end
+    k    = findfirst(==(:env), body.slotnames)
+    (k === nothing || any(st -> mentions(st, k), body.code)) && return nothing
+    @warn "HouseholdStages: the dependency closure at $(_closure_site(closure)) declares an `env` " *
+        "keyword argument but never reads it, so its field is refilled on every sweep that changes " *
+        "`env` instead of being filled once at construction; drop `env` from its arguments."
+end
+
+"The user-written closure behind a source, or `nothing` for a payload the package builds, so a warning never names a package line."
+_dep_closure(fn::Function) = fn
+_dep_closure(s::Source)    = _dep_closure(s.payload)
+_dep_closure(::Any)        = nothing

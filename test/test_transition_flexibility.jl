@@ -61,80 +61,35 @@ _pairing(a, b) = sum(a .* b)
     for a in 1:n_age, zi in 1:n_z
         @test isapprox(Λ_out[:, a, zi], Ks[:, :, a] * Λ_in[:, a, zi]; atol = 1e-12)
     end
-end
 
-@testset "Axis-varying transition — dep-only storage on a 2-axis layout" begin
-    # The same dep-only-storage transition on a (wealth, age) layout: the parent is
-    # exactly (3, 3, 2), and the duality identity holds.
-    layout = GriddedLayout(
-        :wealth => GriddedContinuous([0.0, 1.0, 2.0]),
-        :age => Discrete([1.0, 2.0]),
-    )
-    Ks = stack([[0.6 0.2 0.1; 0.3 0.5 0.3; 0.1 0.3 0.6],
-                [0.8 0.1 0.0; 0.1 0.7 0.2; 0.1 0.2 0.8]])         # (3,3,2)
-    d  = dense_kernel(Ks, layout, :wealth; dep = (:age,))
+    # The same property with no non-dep axis at all: on a (wealth, age) layout the parent is
+    # exactly (3, 3, 2), and the duality identity still holds.
+    small = GriddedLayout(:wealth => GriddedContinuous([0.0, 1.0, 2.0]),
+                          :age => Discrete([1.0, 2.0]))
+    Ks2 = stack([[0.6 0.2 0.1; 0.3 0.5 0.3; 0.1 0.3 0.6],
+                 [0.8 0.1 0.0; 0.1 0.7 0.2; 0.1 0.2 0.8]])        # (3,3,2)
+    d2  = dense_kernel(Ks2, small, :wealth; dep = (:age,))
+    @test size(parent(d2.kernel)) == (3, 3, 2)
 
-    @test size(parent(d.kernel)) == (3, 3, 2)                     # dep-only
-
-    V_out = randn(3, 2); Λ_in = rand(3, 2); Λ_in ./= sum(Λ_in)
-    V_in  = dbwd(similar(V_out), d, V_out)
-    Λ_out = dfwd(similar(Λ_in), d, Λ_in)
-    @test isapprox(_pairing(V_in, Λ_in), _pairing(V_out, Λ_out); atol = 1e-12)
+    V2_out = randn(3, 2); Λ2_in = rand(3, 2); Λ2_in ./= sum(Λ2_in)
+    V2_in  = dbwd(similar(V2_out), d2, V2_out)
+    Λ2_out = dfwd(similar(Λ2_in), d2, Λ2_in)
+    @test isapprox(_pairing(V2_in, Λ2_in), _pairing(V2_out, Λ2_out); atol = 1e-12)
 end
 
 # ---------------------------------------------------------------------------- #
 # (2) Env-dependent transition: re-materialises on env change, caches otherwise #
 # ---------------------------------------------------------------------------- #
 
-@testset "Env-dependent transition (FromEnv migration cost) — re-materialisation" begin
-    # A migration logit whose cost field C[origin,destination] is supplied via env
-    # (FromEnv(:C)). Changing env re-runs backward! and re-materialises eψC =
-    # exp(−Cᵀ/ε) (hence the policy); re-running at the SAME (V_end, env) is
-    # deterministic. The stage has no freshness cache, so we observe the
-    # re-materialisation directly through the kernel's eψC.
-    layout = GriddedLayout(
-        :wealth => GriddedContinuous([0.0, 1.0, 2.0]),
-        :location => Discrete([:home, :abroad]),
-    )
-    stage = MigrationStage(layout; axis = :location,
-                           migration_cost = FromEnv(:C), ε = 1.0)
-    @test :C in effective_env_slice(stage)            # env-dep is declared, not a side channel
-
-    n_w = 3
-    V_end = zeros(n_w, 2); V_end[:, 2] .= 0.4         # :abroad a touch more valuable
-
-    C_cheap = [0.0 0.1; 0.1 0.0]                      # easy to move
-    C_dear  = [0.0 3.0; 3.0 0.0]                      # costly to move
-
-    V_cheap   = copy(backward!(stage, V_end, (C = C_cheap,)))
-    eψC_cheap = copy(parent(stage.kernel.eψC))      # exp(−C_cheapᵀ/ε), seated by backward!
-
-    # Forward at the same (V_end, env) pushes mass conservatively.
-    Λ0 = fill(1.0 / (n_w * 2), n_w, 2)
-    Λ_out = copy(forward!(stage, copy(Λ0)))
-    @test isapprox(sum(Λ_out), 1.0; atol = 1e-12)
-
-    # Different env (the cost field changed) ⇒ eψC re-materialises (env-dep cost).
-    V_dear   = copy(backward!(stage, V_end, (C = C_dear,)))
-    eψC_dear = copy(parent(stage.kernel.eψC))
-    @test !(eψC_cheap ≈ eψC_dear)                     # env-dependent transition re-materialised
-    @test !(V_cheap ≈ V_dear)                         # and the value genuinely changes
-
-    # Re-running at the SAME dear env reproduces value AND eψC (deterministic refresh).
-    V_dear2 = copy(backward!(stage, V_end, (C = C_dear,)))
-    @test V_dear ≈ V_dear2
-    @test parent(stage.kernel.eψC) ≈ eψC_dear
-end
-
 @testset "Env-dependent vs env-independent transition fibers" begin
     # An env-reading matrix closure yields different fibers on different env (the kernel
     # re-materialises each backward); a constant matrix gives the same fiber regardless of env.
     layout = GriddedLayout(:s => Discrete([1.0, 2.0]))
 
-    # Env-dependent: a job-finding Bernoulli row whose probability rides env tightness.
-    # The closure returns the ROW-stochastic T[from, to]; unemp(1)→emp(2) at rate p(θ).
+    # Env-dependent: a job-finding Bernoulli column whose probability rides env tightness.
+    # The closure returns the COLUMN-stochastic K[to, from]; unemp(1)→emp(2) at rate p(θ).
     pfind(θ) = clamp(0.3 * θ, 0.0, 1.0)
-    Tmat(; env) = (p = pfind(env.θ); [1 - p p; 0.1 0.9])                # T[from, to]
+    Tmat(; env) = (p = pfind(env.θ); [1 - p 0.1; p 0.9])                # K[to, from]
     env_stage = MarkovStage(layout; axis = :s, transition_matrix = Tmat)
 
     # Re-solving at different env genuinely changes the fiber (re-materialised).
@@ -145,7 +100,7 @@ end
     @test K1 != K2
     @test K2[2, 1] ≈ 2 * K1[2, 1]                                       # find-prob doubled
 
-    # Env-independent: a constant matrix gives the same fiber (K = Tᵀ) on any env.
+    # Env-independent: a constant matrix gives the same fiber on any env.
     static_stage = MarkovStage(layout; axis = :s, transition_matrix = [0.5 0.5; 0.5 0.5])
     backward!(static_stage, zeros(2), (; θ = 1.0)); Ks1 = copy(parent(static_stage.kernel))
     backward!(static_stage, zeros(2), (; θ = 9.0)); Ks2 = copy(parent(static_stage.kernel))

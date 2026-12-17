@@ -162,7 +162,7 @@ function jmp_household(p = jmp_params)
     # (4) Location choice — Gumbel logit with a pairwise move cost.
     move = MigrationStage(layout; axis = :location,
         migration_cost = [0.0              p.migration_cost;
-                          p.migration_cost 0.0],
+                          p.migration_cost 0.0]',
         ε              = p.ε_logit)
 
     # (5) Homebuying — renter may buy any size; owner gated to keep its size.
@@ -182,19 +182,17 @@ function jmp_household(p = jmp_params)
     # (7) Consumption-savings — pick next total wealth; log-CES indirect utility.
     savings = ConsumptionSavingsStage(layout; axis = :wealth,
         β            = p.β,
-        utility      = (cell, c; env) -> jmp_indirect_u(c, rent_at(cell.location, env), p.γ, p.σ),
-        utility_axes = (:location,))
+        utility      = (; c, location, env) -> jmp_indirect_u(c, rent_at(location, env), p.γ, p.σ))
 
     # (8) Idiosyncratic income (z) Markov transition at period end.
-    shock = MarkovStage(layout; axis = :income, transition_matrix = p.P_z)
+    shock = MarkovStage(layout; axis = :income, transition_matrix = p.P_z')
 
     hh = price ∘ sell ∘ move ∘ buy ∘ income ∘ savings ∘ shock
-    return define_moments!(hh;
-        mean_wealth = at_end(integrand = :wealth, reduce = sum),
-        mean_house  = at_end(integrand = :h,      reduce = sum),
-        own_rate    = at_end(integrand = (; h) -> h > 0.0 ? 1.0 : 0.0, reduce = sum),
-        pop_home    = at_end(integrand = (; location) -> location == :home ? 1.0 : 0.0,
-                             reduce = sum))
+    return moments_at_end(hh;
+        mean_wealth = :wealth,
+        mean_house  = :h,
+        own_rate    = (; h) -> h > 0.0 ? 1.0 : 0.0,
+        pop_home    = (; location) -> location == :home ? 1.0 : 0.0)
 end
 
 

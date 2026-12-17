@@ -77,7 +77,7 @@ Build the regime-switching household block. The aggregate regime evolves by
 its own `MarkovStage(:regime)`; the idiosyncratic income `MarkovStage` is
 handed a DEP-CLOSURE on the `:regime` axis,
 
-    transition_matrix = (; regime) -> regime == REGIME_BOOM ? T_boom : T_recession,
+    transition_matrix = (; regime) -> (regime == REGIME_BOOM ? T_boom : T_recession)',
 
 so the income transition is regime-specific (Hamilton 1989). The chain is
 
@@ -94,23 +94,20 @@ function regime_switching_household(p = regime_switching_params)
         :income => Discrete(p.y_grid),
     )
 
-    regime_shock = MarkovStage(layout; axis = :regime, transition_matrix = p.P_regime)
+    regime_shock = MarkovStage(layout; axis = :regime, transition_matrix = p.P_regime')
     income_shock = MarkovStage(layout; axis = :income,
         transition_matrix = (; regime) ->
-            regime == REGIME_BOOM ? p.T_income_boom : p.T_income_recession)
-    receipt = IncomeStage(layout;
-        wealth_post = (; wealth, income, env) -> (1 + env.r) * wealth + env.w * income,
-    )
+            (regime == REGIME_BOOM ? p.T_income_boom : p.T_income_recession)')
+    receipt = IncomeStage(layout)
     savings = ConsumptionSavingsStage(layout;
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)),
+        utility = (; c) -> u_crra(c, Val(p.σ)),
     )
 
     hh = regime_shock ∘ income_shock ∘ receipt ∘ savings
-    return define_moments!(hh;
-        A_mean          = at_end(integrand = :wealth, reduce = sum),
-        recession_share = at_end(integrand = (; regime) -> regime == REGIME_RECESSION ? 1.0 : 0.0,
-                                  reduce = sum),
+    return moments_at_end(hh;
+        A_mean          = :wealth,
+        recession_share = (; regime) -> regime == REGIME_RECESSION ? 1.0 : 0.0,
     )
 end
 

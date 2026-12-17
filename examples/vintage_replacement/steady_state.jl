@@ -7,29 +7,10 @@
 # the given env. The whole point is that the household block is library stages
 # only (regenerative stopping via the auxiliary-choice-axis pattern) — see
 # `model.jl`.
-#
-# The per-period ADOPTION RATE is not a moment of the end-of-period distribution
-# (the `:adopt_choice` axis is collapsed by `Forget`), so the driver reads it off
-# the `Choose` policy weighted by the distribution ENTERING the choice — exactly
-# the kind of intermediate-distribution bookkeeping the driver is meant to own.
 
 include("model.jl")
 
 using Printf
-
-"""
-Per-period adoption (replacement) rate: the mass that chooses ADOPT on entering the period.
-The stationary distribution `Λ_ss` is the chain's start-of-period law (start = end layout at the
-fixed point); push it through the leading `IncomeShock` to get the distribution entering `Choose`,
-then weight the `Choose` policy (`2` = adopt) by that distribution.
-"""
-function adoption_rate(hh, Λ_ss)
-    income_stage = hh.buffer.stages[1]                       # IncomeShock
-    choose_stage = hh.buffer.stages[2]                       # Choose (ArgmaxStage on :adopt_choice)
-    Λ_pre = copy(forward!(income_stage, copy(Λ_ss)))         # distribution entering Choose
-    pol   = HouseholdStages.policy(choose_stage)             # chosen index ∈ {1 = keep, 2 = adopt}
-    return sum(Λ_pre[pol .== 2]) / sum(Λ_pre)
-end
 
 """
 Solve the vintage-replacement household steady state at the exogenous env and report the
@@ -40,8 +21,8 @@ function vintage_replacement_steady_state(p = vintage_replacement_params; verbos
     hh  = vintage_replacement_household(p)
     env = vintage_replacement_env(p)
     res = solve_steady_state_given_env!(hh, env)
-    m   = compute_moments(hh, res.Λ, env)
-    adopt = adoption_rate(hh, res.Λ)
+    m   = res.moments
+    adopt = m.adopt_rate / sum(res.Λ)
 
     if verbosity > 0
         @printf "Vintage-replacement steady state (β=%.2f, σ=%.1f, F=%.2f, π_dep=%.2f, θ=%.2f)\n" p.β p.σ p.F p.π_dep p.θ

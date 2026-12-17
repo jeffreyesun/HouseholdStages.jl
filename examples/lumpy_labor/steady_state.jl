@@ -13,9 +13,9 @@ using Printf
 
 """
 Solve the lumpy-labor stationary equilibrium and report: V finiteness, mass conservation, mean
-employment / profit / z, the spread of the n-marginal, the adjustment frequency (fraction of
-mass at (n, z) whose optimal n' ≠ n — re-derived from the solved V), and the monotonicity of
-mean employment in z.
+employment / profit / z, the spread of the n-marginal, the adjustment frequency (the block's own
+`adjust_prob` moment — the share of the post-shock population whose seated landing differs from its
+current level), and the monotonicity of mean employment in z.
 """
 function lumpy_labor_steady_state(p = lumpy_labor_params; verbosity = 1)
     firm = lumpy_labor_firm(p)
@@ -24,33 +24,16 @@ function lumpy_labor_steady_state(p = lumpy_labor_params; verbosity = 1)
     res = solve_steady_state_given_env!(firm, env)
     (; V, Λ, history) = res
 
-    log_z, P_z = rouwenhorst(p.ρ_z, p.σ_z, p.N_z)
-    z_grid = exp.(log_z)
-    n_grid = collect(range(p.n_min, p.n_max; length = p.N_n))
-    β      = 1 / (1 + p.r)
+    z_grid = exp.(rouwenhorst(p.ρ_z, p.σ_z, p.N_z)[1])
 
-    m      = compute_moments(firm, Λ, env)
-    n_marg = vec(sum(Λ; dims = 2))
-    z_marg = vec(sum(Λ; dims = 1))
-    mean_n_by_z = vec(sum(n_grid .* Λ; dims = 1)) ./ max.(z_marg, eps())
+    m      = res.moments
+    n_marg = m.n_marg
+    z_marg = m.z_marg
+    mean_n_by_z = m.n_by_z ./ max.(m.z_marg, eps())
 
-    # Re-derive the lumpy policy from the solved V. The argmax sits INSIDE the z-expectation
-    # (shock-then-adjust timing), so for state (n, realized z) the firm picks
-    # n'* = argmax_{n'} [ −F·1{n'≠n} + β·V(n', z) ]. Adjust if n'* ≠ n.
-    adjust = falses(p.N_n, p.N_z)
-    for iz in 1:p.N_z, in in 1:p.N_n
-        best_val = -Inf; best_in = in
-        for jn in 1:p.N_n
-            cost = (jn == in) ? 0.0 : -p.F
-            val  = cost + β * V[jn, iz]
-            val > best_val && (best_val = val; best_in = jn)
-        end
-        adjust[in, iz] = (best_in != in)
-    end
-    # The population FACING the choice is post-shock, pre-adjust: transition the stationary Λ
-    # through the z-shock (n unchanged), then weight the adjust mask by it.
-    Λ_pre = Λ * P_z                                          # Λ_pre[n, z'] = Σ_z Λ[n,z]·P[z,z']
-    adj_freq = sum(Λ_pre[adjust]) / max(sum(Λ_pre), eps())
+    # The population facing the choice is post-shock, pre-adjust; `adjust_prob` is that population's
+    # share whose seated landing differs from its current employment level.
+    adj_freq = m.adjust_prob
 
     occupied = count(>(1e-10), n_marg)
 

@@ -39,8 +39,8 @@ distribution of dynasties `Λ(b,h)`. No custom cohort iteration is needed.
    parents produce child HC more cheaply.
 
 Convexity `θ>1` gives diminishing returns to child HC, so `h` mean-reverts and a
-stationary distribution exists — the ◐ content is exactly this cross-generation
-mapping + the recursive driver.
+stationary distribution exists. The cross-generation mapping and the recursive driver are the
+parts of the model that live outside the household block.
 
 ## Run
 

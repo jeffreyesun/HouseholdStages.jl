@@ -3,7 +3,7 @@
 # Pérez-Quirós 2002) — (S,s) on a stock that DEPLETES each period #
 ################################################################
 #
-# Durable-buyer↔firm dictionary used here (the (S,s) inaction-band shape, §5(i)):
+# Durable-buyer↔firm dictionary used here (the (S,s) inaction-band shape):
 #   wealth / durable stock     ↔ inventory level `i`        (the operative DISCRETE axis)
 #   income shock               ↔ demand shock `d`           (MarkovStage)
 #   transaction / menu cost    ↔ FIXED reorder cost `F`     (keep/adjust ArgmaxStage)
@@ -158,9 +158,13 @@ end
 """
 Build the (S,s) inventory firm block
 `MarkovStage(:demand) ∘ UtilityStage(profit) ∘ MarkovStage(:inventory; depletion) ∘ ArgmaxStage(:inventory; (S,s) reorder reward) ∘ TimeDiscountingStage(β)`,
-with mean inventory, mean sales, and mean profit attached. The inventory axis is DISCRETE so "keep"
-(i' = s) is an exact grid point, and the depletion drift is a dep-closure MarkovStage on `:inventory`
-reading the `:demand` value. Five existing stages, no bespoke firm stage.
+with mean inventory, mean sales, mean profit, the inventory and demand marginals, the total mass, the
+reorder mass and the reorder-target policy attached. The inventory axis is DISCRETE so "keep"
+(i' = s) is an exact grid point, and the depletion drift is a dep-closure MarkovStage on
+`:inventory` reading the `:demand` value. The reorder mass is an `at_start` moment on the reorder
+choice: the mass of the population reaching it whose seated destination is not its origin stock;
+the driver forms the frequency as its ratio to the total mass. Five existing stages, no bespoke
+firm stage.
 """
 function inventory_firm(p = inventory_params)
     log_d, P_d = rouwenhorst(p.ρ_d, p.σ_d, p.N_d)
@@ -172,7 +176,7 @@ function inventory_firm(p = inventory_params)
         :demand    => Discrete(d_grid),
     )
 
-    demand = MarkovStage(layout; axis = :demand, transition_matrix = P_d)
+    demand = MarkovStage(layout; axis = :demand, transition_matrix = P_d')
 
     # Flow profit, reading the PRE-depletion stock `i` and the realized demand `d`:
     # revenue on units sold, holding cost on leftover, stockout penalty on unmet demand.
@@ -184,7 +188,7 @@ function inventory_firm(p = inventory_params)
     # DEPLETION DRIFT: a MarkovStage on `:inventory` whose ROW-stochastic transition DEPENDS on the
     # `:demand` value — the deterministic draw-down `i ↦ max(i − d, 0)` (the dep-closure contract).
     deplete = MarkovStage(layout; axis = :inventory,
-        transition_matrix = (; demand) -> depletion_matrix(i_grid, demand))
+        transition_matrix = (; demand) -> depletion_matrix(i_grid, demand)')
 
     # (S,s) reorder reward on the inventory pair, M[i'(after), s(before)]: keeping the post-depletion
     # stock (i' = s, the diagonal) is free; reordering UP to a higher target pays the FIXED cost F PLUS
@@ -195,16 +199,21 @@ function inventory_firm(p = inventory_params)
          ji  > ii ? -(p.F + p.c * (i_grid[ji] - i_grid[ii])) :
          -Inf
          for ji in 1:p.N_i, ii in 1:p.N_i]                              # M[after, before]
-    reorder = ArgmaxStage(layout; reward = M, axis = :inventory) ∘
-              TimeDiscountingStage(layout; β = 1 / (1 + p.r))
+    reorder_choice = with_moments(ArgmaxStage(layout; reward = M, axis = :inventory);
+        reorder        = at_start((; cell) -> cell.destinations == cell.inventory ? 0.0 : 1.0),
+        reorder_target = policy((; inventory_next) -> inventory_next))
+    reorder = reorder_choice ∘ TimeDiscountingStage(layout; β = 1 / (1 + p.r))
 
     firm = demand ∘ profit ∘ deplete ∘ reorder
-    return define_moments!(firm;
-        mean_inventory = at_end(integrand = :inventory, reduce = sum),
-        mean_sales     = at_end(integrand = (; inventory, demand) -> min(inventory, demand), reduce = sum),
-        mean_profit    = at_end(integrand = (; inventory, demand) ->
+    return with_moments(firm;
+        mean_inventory = at_end(:inventory),
+        mean_sales     = at_end((; inventory, demand) -> min(inventory, demand)),
+        mean_profit    = at_end((; inventory, demand) ->
             p.price * min(inventory, demand) - p.h * max(inventory - demand, 0.0) -
-            p.κ * max(demand - inventory, 0.0), reduce = sum))
+            p.κ * max(demand - inventory, 0.0)),
+        inv_mass       = at_end(1.0; by = :inventory),
+        demand_mass    = at_end(1.0; by = :demand),
+        total_mass     = at_end(1.0))
 end
 
 

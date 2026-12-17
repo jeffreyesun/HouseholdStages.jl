@@ -45,8 +45,8 @@
 #                 Díaz–Luengo-Prado timing.
 # `ConsumptionSavings` — `ConsumptionSavingsStage` picks next-period
 #                 financial wealth `b'`; `c = b − b'`. Utility is over
-#                 `c` and the housing SERVICE FLOW `s(h)`, folded in via
-#                 `utility_axes = (:h,)` so the chosen size shifts the
+#                 `c` and the housing SERVICE FLOW `s(h)`, the chosen size declared
+#                 as the utility's `h` keyword so it shifts the
 #                 flow payoff (a renter consumes a rental service `s(0)`).
 #
 # Returns/wage are exogenous (partial equilibrium): no market to clear, so
@@ -112,7 +112,8 @@ end
 Build the durable-housing block
 `Move ∘ IncomeShock ∘ BuyHome ∘ Receipt ∘ UserCost ∘ ConsumptionSavings`, with
 `mean_wealth = ∫ wealth dΛ`, `mean_house = ∫ h dΛ`, and the homeownership rate
-`own_rate = ∫ 1{h>0} dΛ` attached.
+`own_rate = ∫ 1{h>0} dΛ` attached, and the buy choice's `h_pol` policy tabulated
+on its start layout.
 """
 function durable_housing_household(p = durable_housing_params)
     layout = GriddedLayout(
@@ -130,17 +131,17 @@ function durable_housing_household(p = durable_housing_params)
         P_h[h, 1]  = p.π_move
         P_h[h, h] += 1 - p.π_move
     end
-    move = MarkovStage(layout; axis = :h, transition_matrix = P_h)
+    move = MarkovStage(layout; axis = :h, transition_matrix = P_h')
 
-    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y)
+    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y')
     receipt = IncomeStage(layout) # defaults: (; axis = :wealth)
-    buy      = BuyHomeStage(layout) # defaults: (; axis = :h, renter_index = 1, flow_payoff = nothing)
+    buy      = with_moments(BuyHomeStage(layout); # defaults: (; axis = :h, renter_index = 1)
+                            h_pol = policy((; h_next) -> h_next))
     usercost = WealthChangeStage(layout;
         wealth_post = (; wealth, h, env) -> wealth - (env.r + env.δ) * env.q * h) # defaults: (; axis = :wealth) — user cost u·h
     savings  = ConsumptionSavingsStage(layout;
         β            = p.β,
-        utility      = (cell, c) -> u_housing(c, cell.h, p),
-        utility_axes = (:h,),                  # flow utility reads the chosen housing size
+        utility      = (; c, h) -> u_housing(c, h, p),   # flow utility reads the chosen housing size
     ) # defaults: (; axis = :wealth, skip_monotonicity_check = false)
 
     # Buy precedes receipt so every cell entering the savings problem has had
@@ -148,11 +149,10 @@ function durable_housing_household(p = durable_housing_params)
     # which the gated owner branch of `BuyHomeStage` requires (a gated owner has
     # only its own continuation).
     hh = move ∘ shock ∘ buy ∘ receipt ∘ usercost ∘ savings
-    return define_moments!(hh;
-        mean_wealth = at_end(integrand = :wealth, reduce = sum),
-        mean_house  = at_end(integrand = :h,      reduce = sum),
-        own_rate    = at_end(integrand = (; h) -> h > 0.0 ? 1.0 : 0.0,
-                             reduce = sum))
+    return moments_at_end(hh;
+        mean_wealth = :wealth,
+        mean_house  = :h,
+        own_rate    = (; h) -> h > 0.0 ? 1.0 : 0.0)
 end
 
 

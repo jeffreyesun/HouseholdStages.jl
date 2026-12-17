@@ -24,8 +24,8 @@ resolves it against the layout axis. No bespoke stage.
 ## Outer layer (example-side)
 
 Partial equilibrium: fixed exogenous `r`, `w`, single
-`solve_steady_state_given_env!` — no tatonnement. The per-type wealth split is
-plain aggregation over the `:income_type` slices of `Λ`.
+`solve_steady_state_given_env!` — no tatonnement. The per-type mass and wealth
+split rides the block's `:income_type`-by moments.
 
 ## Run
 

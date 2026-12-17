@@ -52,11 +52,14 @@ formula value, and the grid.
 """
 function cara_benchmark(p = cara_params; verbosity = 1)
     layout = cara_layout(p)
-    stage  = cara_portfolio(layout; p)
+    stage  = with_moments(cara_portfolio(layout; p);
+                          share = policy((; cell) -> cell.θstar))
     V_end  = cara_terminal_value(layout; p)
 
     backward!(stage, V_end, (;))                       # one static optimization; seats θ*(x)
-    θ      = HouseholdStages.policy(stage)             # θ*(x) on the wealth grid
+    # Tabulate θ*(x). The one-period check has no distribution, and a policy is unweighted anyway.
+    compute_moments!(stage, zeros(layout_size(start_layout(stage))))
+    θ      = policies(stage).share                     # θ*(x) on the wealth grid
     θ_form = textbook_share(p)
     intr   = cara_interior(layout, p)
     θ_int  = θ[intr]

@@ -3,86 +3,133 @@
 
 """
 Continuous argmax over one named continuous `axis`: per origin cell `x`, the FLOAT destination
-`a' ∈ [grid_1, grid_n]` maximising `reward(x, a') + interp(V_end, a')`. `reward(x, a'; deps…[, env])`
-takes the `axis` coordinate at origin and at destination as its two positional arguments and must be
-supermodular unless `skip_monotonicity_check`; it carries no discount.
+`a' ∈ [grid_1, grid_n]` maximising the pairwise reward plus `interp(V_end, a')`. The payoff declares
+the `axis` coordinate at origin and destination as `before` and `after` beside its dep axes —
+`(; before, after[, dep…][, env])` — and must be supermodular unless `skip_monotonicity_check`, or
+is scanned at every node where it is not under `scan_unless_supermodular`; it carries no discount.
+`refinement` places the policy off the grid: `ParabolicVertex()`, the default, at the vertex of the
+parabola through the walk's best node and its neighbours; `ConsumptionSavingsStage` passes its
+endogenous-grid solve.
 """
-struct ContinuousArgmaxStageSpec{R} <: AbstractStageSpec
-    reward                  :: R
-    axis                    :: Symbol
-    skip_monotonicity_check :: Bool
+struct ContinuousArgmaxStageSpec{R, F} <: AbstractAxisStageSpec
+    reward                   :: R
+    axis                     :: Symbol
+    skip_monotonicity_check  :: Bool
+    scan_unless_supermodular :: Bool
+    refinement               :: F
 end
 
-ContinuousArgmaxStageSpec(; reward, axis::Symbol, skip_monotonicity_check::Bool = false) =
-    ContinuousArgmaxStageSpec{typeof(reward)}(reward, axis, skip_monotonicity_check)
+struct ParabolicVertex end
+
+ContinuousArgmaxStageSpec(; reward, axis::Symbol, skip_monotonicity_check::Bool = false,
+                           scan_unless_supermodular::Bool = false, refinement = ParabolicVertex()) =
+    ContinuousArgmaxStageSpec(Source{:matrix}(reward), axis, skip_monotonicity_check,
+                              scan_unless_supermodular, refinement)
 
 @definestage ContinuousArgmaxStage ContinuousArgmaxStageSpec
 
+tangent_grade(::ContinuousArgmaxStageSpec) = :exact_ae
 
-##########################
+
 # Gridded implementation #
-##########################
-
-operative_axis(spec::ContinuousArgmaxStageSpec) = spec.axis
-tangent_grade(::ContinuousArgmaxStageSpec)     = :exact_ae
+#------------------------#
 
 allocate_kernel(spec::ContinuousArgmaxStageSpec, ::Type{T}, start_layout::GriddedLayout, ::GriddedLayout) where {T} =
     InterpKernel(zeros(T, layout_size(start_layout)), Val(axis_position(start_layout, spec.axis)))
 
-# Whether the reward face has increasing differences, one pass per dep combination.
-function _has_increasing_differences(U::MatrixField{<:AbstractArray, NTuple{ND, Int}}) where {ND}
-    A         = U.array
-    nC        = size(A, 1)                                    # after (choices)
-    nW        = size(A, 2)                                    # before (states)
-    dep_sizes = ntuple(k -> size(A, 2 + k), Val(ND))
-    @inbounds for dc in CartesianIndices(dep_sizes)
+function allocate_scratch(spec::ContinuousArgmaxStageSpec, ::Type{T}, start_layout::GriddedLayout,
+                          end_layout::GriddedLayout) where {T}
+    U = matrix_field(T, start_layout, end_layout, spec.axis, spec.reward)
+    return merge(io_scratch(start_layout, end_layout, T),
+                 (U = U, bestk = Array{Int}(undef, layout_size(start_layout)), monotone = Ref(true)))
+end
+
+allocate_cache(spec::ContinuousArgmaxStageSpec, ::Type{T}, start_layout::GriddedLayout,
+               end_layout::GriddedLayout) where {T} =
+    (end_grid   = collect(primal_eltype(T), axis_grid(end_layout, spec.axis)),
+     start_grid = collect(primal_eltype(T), axis_grid(start_layout, spec.axis)))
+
+fields(stage::ContinuousArgmaxStage) = (stage.scratch.U,)
+
+"The supermodularity guard: a failing face is refused, or under `scan_unless_supermodular` walked by the brute scan."
+function reseat!(stage::ContinuousArgmaxStage)
+    (; spec, scratch) = stage
+    spec.skip_monotonicity_check && return
+    scratch.monotone[] = spec.scan_unless_supermodular ? _caC_supermodular(scratch.U) : _caC_check_supermodular(scratch.U)
+    return
+end
+
+solve_op(stage::ContinuousArgmaxStage, env) =
+    CaCSolveOp(stage.spec.refinement, stage.scratch.monotone[] ? _ca_divide_conquer_walk! : _brute_walk!)
+
+"Per stratum: the node walk into `bestk`, the vertex at every origin, then a lottery at each bin the argmax switches inside."
+struct CaCSolveOp{R, W}
+    refinement :: R
+    walk!      :: W
+end
+function (op::CaCSolveOp)(vsfib, lo, hi, pfib, vfib, face, dest_grid, origin_grid, bestk)
+    op.walk!(vsfib, bestk, vfib, face)
+    for i in eachindex(vsfib)
+        pfib[i] = _caC_refine_vertex(face, vfib, dest_grid, bestk[i], i)
+    end
+    SeatInterpOp()(lo, hi, pfib, dest_grid)
+    for i in 1:(length(vsfib) - 1)                 # ascending: a doubly-claimed bin keeps the right-hand switch
+        _caC_seat_switch!(lo, hi, pfib, face, vfib, dest_grid, origin_grid, bestk, i)
+    end
+    return vsfib
+end
+
+inputs(::CaCSolveOp, stage::ContinuousArgmaxStage, V_end) =
+    (stage.scratch.V_start, stage.kernel.lo, stage.kernel.hi, destinations(stage.kernel), V_end,
+     stage.scratch.U, stage.cache.end_grid, stage.cache.start_grid, stage.scratch.bestk)
+granularity(::CaCSolveOp) = Val(:stratumwise)
+
+persisted(stage::ContinuousArgmaxStage) = (; destinations = destinations(stage.kernel))
+
+
+# Helpers #
+#---------#
+
+# The supermodularity guard #
+#---------------------------#
+
+"The relative slack of a comparison of differenced values at eltype `T`: `1e-9`, floored at a few ulps, which binds only below `Float64`."
+@inline function _guard_slack(::Type{T}) where {T}
+    P = float(primal_eltype(T))
+    return max(P(1e-9), 8 * eps(P))
+end
+
+# Whether the reward face `[after, before, dep…]` has increasing differences, one pass per dep combination.
+function _has_increasing_differences(U::MatrixField)
+    A = U.data
+    @inbounds for dc in CartesianIndices(Base.tail(Base.tail(size(A))))
         face = view(A, :, :, dc.I...)
-        for w in 1:nW-1, a in 1:nC-1
+        for w in 1:size(A, 2)-1, a in 1:size(A, 1)-1
             u00 = face[a, w];   u10 = face[a+1, w]
             u01 = face[a, w+1]; u11 = face[a+1, w+1]
             (isfinite(u00) & isfinite(u10) & isfinite(u01) & isfinite(u11)) || continue
-            tol = 1e-9 * (1 + max(abs(u00), abs(u10), abs(u01), abs(u11)))
+            tol = _guard_slack(eltype(A)) * (1 + max(abs(u00), abs(u10), abs(u01), abs(u11)))
             (u11 - u01) < (u10 - u00) - tol && return false
         end
     end
     return true
 end
 
-"Throwing guard on the supermodularity of the reward face; a device-resident face is checked on a host copy."
-function _caC_check_supermodular(U::MatrixField)
-    Uh = U.array isa Array ? U :
-         MatrixField(Array(U.array), U.operative_axis, U.operative_dim, U.dep_dims)
-    _has_increasing_differences(Uh) || error(
-        "ContinuousArgmaxStage: the monotone node walk needs a supermodular reward (increasing " *
-        "differences violated). Pass `skip_monotonicity_check = true` to skip this check.")
-    return
+"Whether the reward face is supermodular; a device-resident face is checked on a host copy."
+function _caC_supermodular(U::MatrixField)
+    Uh = U.data isa Array ? U : MatrixField(Array(U.data), operative_dim(U), dep_dims(U))
+    all(isnan, Uh.data) && return true            # a face not yet filled — NaN until its first refill — has nothing to check
+    return _has_increasing_differences(Uh)
 end
 
-"Scratch: io buffers, the reward face `U` with the source that fills it, and `bestk`, the layout-shaped node buffer the walk writes."
-function allocate_scratch(spec::ContinuousArgmaxStageSpec, ::Type{T}, start_layout::GriddedLayout,
-                          end_layout::GriddedLayout) where {T}
-    src = to_matrix_source(spec.reward, start_layout, end_layout, spec.axis)
-    U   = matrix_field(T, start_layout, end_layout, spec.axis, src)
-    if !reads_env(src)
-        fill_field!(U, src, start_layout, spec.axis, nothing)
-        spec.skip_monotonicity_check || _caC_check_supermodular(U)
-    end
-    return merge(io_scratch(start_layout, end_layout, T),
-                 (U = U, src = src, bestk = Array{Int}(undef, layout_size(start_layout))))
-end
-
-"Cache: the source's env-dependence and the two griddings, destination and origin, at the model's primal float type."
-allocate_cache(spec::ContinuousArgmaxStageSpec, ::Type{T}, start_layout::GriddedLayout,
-               end_layout::GriddedLayout) where {T} =
-    (env_dep    = reads_env(to_matrix_source(spec.reward, start_layout, end_layout, spec.axis)),
-     end_grid   = collect(primal_eltype(T), axis_grid(end_layout, spec.axis)),
-     start_grid = collect(primal_eltype(T), axis_grid(start_layout, spec.axis)))
+_caC_check_supermodular(U::MatrixField) = _caC_supermodular(U) || error(
+    "ContinuousArgmaxStage: the monotone node walk needs a supermodular reward (increasing " *
+    "differences violated). Pass `skip_monotonicity_check = true` to skip this check.")
 
 # Per-column continuous solver #
 #------------------------------#
 
-"""
-The off-grid policy at origin `i` given the walk's best node `k`: the vertex of the parabola through
+"""The off-grid policy at origin `i` given the walk's best node `k`: the vertex of the parabola through
 the three node objective values around `k`, clamped to `[g[k-1], g[k+1]]`, or `k` itself at a grid
 edge, a non-finite neighbour or a non-concave fit.
 """
@@ -105,7 +152,6 @@ edge, a non-finite neighbour or a non-concave fit.
     return astar
 end
 
-"Whether a solved origin is fully infeasible, read at the primal."
 @inline _ca_infeasible(v) = _frz(v) == -Inf
 
 "Scan choices `lb:ub` at origin `i`, writing the best node and its value; comparison at the primal, storage in live arithmetic. Device-legal."
@@ -122,8 +168,7 @@ end
     return
 end
 
-"""
-The monotone node walk, `O(n_origin log n_origin)`: solve `i = n_origin` by a full scan and `i = 1`
+"""The monotone node walk, `O(n_origin log n_origin)`: solve `i = n_origin` by a full scan and `i = 1`
 inside its bracket, then sweep halving segment lengths, each midpoint scanning between anchors
 already solved. Origins (`Vs_col`) and choices (`Vc_col`) need not be equinumerous. Device-legal.
 """
@@ -134,10 +179,7 @@ function _ca_divide_conquer_walk!(Vs_col, pol_col, Vc_col, u_slice)
         n_origin <= 1 && return
         ub1 = _ca_infeasible(Vs_col[n_origin]) ? n_choice : pol_col[n_origin]
         _ca_scan_choices!(Vs_col, pol_col, Vc_col, u_slice, 1, 1, ub1)
-        seg = 1                                 # prevpow(2, n_origin - 1)
-        while 2 * seg <= n_origin - 1
-            seg *= 2
-        end
+        seg = prevpow(2, n_origin - 1)
         while seg >= 1
             i = 1 + seg
             while i < n_origin
@@ -156,7 +198,7 @@ end
 "Whether the objective at origin `i` dips strictly below its value at `k2` somewhere between nodes `k1` and `k2`."
 @inline function _caC_has_valley(face, vfib, k1, k2, i)
     f2 = _frz(face[k2, i] + vfib[k2])
-    tol = 1e-9 * (1 + abs(f2))
+    tol = _guard_slack(typeof(f2)) * (1 + abs(f2))
     for a in (k1 + 1):(k2 - 1)
         _frz(face[a, i] + vfib[a]) < f2 - tol && return true
     end
@@ -170,8 +212,7 @@ end
     return (c, c == 1 ? g[1] : (g[c-1] + g[c]) / 2, c == n ? g[n] : (g[c] + g[c+1]) / 2)
 end
 
-"""
-Reseat as a two-mode lottery the bin holding a switch of the argmax between origins `i` and `i+1`,
+"""Reseat as a two-mode lottery the bin holding a switch of the argmax between origins `i` and `i+1`,
 returning the bin it claimed or `0`. The crossing `x̄` is one secant step on the mode value gap, and
 the bin's mass divides by the fraction either side of it.
 """
@@ -189,36 +230,3 @@ the bin's mass divides by the fraction either side of it.
     x[c]  = w * dest_grid[k1] + (1 - w) * dest_grid[k2]
     return c
 end
-
-"""
-Backward fiber op: the node walk into `bestk`, the vertex position with its bracketing pair at every
-origin, then the two-mode lottery at each bin the argmax switches inside.
-"""
-struct CaCSolveOp <: AbstractFiberOp end
-function (::CaCSolveOp)(vsfib, lo, hi, pfib, vfib, face, dest_grid, origin_grid, bestk)
-    _ca_divide_conquer_walk!(vsfib, bestk, vfib, face)
-    for i in eachindex(vsfib)
-        pfib[i] = _caC_refine_vertex(face, vfib, dest_grid, bestk[i], i)
-    end
-    SeatInterpOp()(lo, hi, pfib, dest_grid)
-    for i in 1:(length(vsfib) - 1)                 # ascending: a doubly-claimed bin keeps the right-hand switch
-        _caC_seat_switch!(lo, hi, pfib, face, vfib, dest_grid, origin_grid, bestk, i)
-    end
-    return vsfib
-end
-
-"Solve the off-grid argmax, returning `(V_start, kernel)`; `V_start` is the on-grid node value, not the value at the seated position."
-function backward!(V_start, spec::ContinuousArgmaxStageSpec, start_layout::GriddedLayout,
-                   end_layout::GriddedLayout, V_end;
-                   env, kernel, scratch, cache, env_changed::Bool = true)
-    refilled = cache.env_dep && env_changed
-    refilled && fill_field!(scratch.U, scratch.src, start_layout, spec.axis, env)
-    refilled && !spec.skip_monotonicity_check && _caC_check_supermodular(scratch.U)
-    operative_dim = axis_position(start_layout, spec.axis)
-    stratified!(CaCSolveOp(), V_start, kernel.lo, kernel.hi, destinations(kernel), V_end, scratch.U,
-                cache.end_grid, cache.start_grid, scratch.bestk; dims=Val(operative_dim))
-    return (V_start, kernel)
-end
-
-"The solved policy: the mean destination per cell — the fitted vertex, or the barycentre of the two modes in a bin the argmax switches inside."
-policy(stage::ContinuousArgmaxStage) = destinations(stage.kernel)

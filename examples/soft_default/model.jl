@@ -39,7 +39,7 @@
 # the wealth grid is preserved) — whereas (a) leaks a default-rate share of mass
 # out each period, which would need a re-entry/birth source to stay stationary.
 # This example takes the mass-conserving reset reading. (The HARD discrete
-# repay-vs-default stopping problem — Eaton–Gersovitz / Arellano — is §5's
+# repay-vs-default stopping problem — Eaton–Gersovitz / Arellano — is the
 # `DefaultStage`, a gated argmax; see `examples/default`. This is the SOFT,
 # smoothly-scaled-hazard reading of the same margin.)
 #
@@ -131,22 +131,29 @@ function soft_default_household(p = soft_default_params)
         :income => Discrete(p.y_grid),
     )
 
-    shock = MarkovStage(layout; axis = :income, transition_matrix = p.P_y)
-    default = MixingStage(layout; axis = :wealth,
-        K_A            = reset_kernel(w_grid, 0.0),    # default: clean slate (→ wealth 0)
-        K_B            = identity_kernel(p.N_w),       # keep: carry the balance sheet (repay)
-        cost_curvature = p.cost_curvature)
+    shock = MarkovStage(layout; axis = :income, transition_matrix = p.P_y')
+    default = with_moments(MixingStage(layout; axis = :wealth,
+        K_A            = reset_kernel(w_grid, 0.0)',    # default: clean slate (→ wealth 0)
+        K_B            = identity_kernel(p.N_w)',       # keep: carry the balance sheet (repay)
+        cost_scale     = inv(p.cost_curvature));
+        θstar        = policy((; cell) -> cell.θstar),
+        θ_mean       = at_start((; cell) -> cell.θstar),
+        mass_default = at_start(1.0),
+        θ_debt       = at_start((; wealth, cell) -> wealth < 0 ? cell.θstar : 0.0),
+        mass_debt    = at_start((; wealth) -> wealth < 0 ? 1.0 : 0.0),
+        θ_asset      = at_start((; wealth, cell) -> wealth >= 0 ? cell.θstar : 0.0),
+        mass_asset   = at_start((; wealth) -> wealth >= 0 ? 1.0 : 0.0))
     receipt = WealthChangeStage(layout; axis = :wealth,
         wealth_post = (; wealth, income, env) -> (1 + env.r) * wealth + income)
     savings = ConsumptionSavingsStage(layout;
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)))
+        utility = (; c) -> u_crra(c, Val(p.σ)))
 
     hh = shock ∘ default ∘ receipt ∘ savings
-    return define_moments!(hh;
-        mean_wealth = at_end(integrand = :wealth, reduce = sum),
-        debt_share  = at_end(integrand = (; wealth) -> wealth < 0 ? 1.0 : 0.0,    reduce = sum),
-        mean_debt   = at_end(integrand = (; wealth) -> wealth < 0 ? wealth : 0.0, reduce = sum))
+    return moments_at_end(hh;
+        mean_wealth = :wealth,
+        debt_share  = (; wealth) -> wealth < 0 ? 1.0 : 0.0,
+        mean_debt   = (; wealth) -> wealth < 0 ? wealth : 0.0)
 end
 
 

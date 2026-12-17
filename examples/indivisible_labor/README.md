@@ -5,7 +5,7 @@ full-time hours `n̄` or not at all — a discrete `{work, not-work}` participat
 then chooses savings. Working earns `w·ε·n̄` and costs a fixed disutility `v(n̄)`.
 References: Rogerson (1988), Prescott–Rogerson–Wallenius (2009), Chang–Kim (2007).
 
-## The ✅ build: discrete participation as an `ArgmaxStage` (sub-approach (a))
+## The build: discrete participation as an `ArgmaxStage` (sub-approach (a))
 
 The participation choice is a `(max, +)` over a 2-level `:participation` axis, with the
 chosen indicator feeding the budget — the auxiliary-axis pattern (as in `two_asset_hank`).
@@ -49,7 +49,7 @@ read directly as an end-of-period moment (`∫ 1{work} dΛ`).
 
 ## Why NOT the Rogerson lottery via `MixingStage` (sub-approach (b))
 
-The catalog also lists the convexifying employment lottery as a `MixingStage` blending a
+Another route is the convexifying employment lottery, a `MixingStage` blending a
 work-kernel `K_work` and non-work-kernel `K_not` (`K_θ = θ·K_work + (1−θ)·K_not`). This does
 **not** compose faithfully here, for two compounding reasons:
 
@@ -85,21 +85,21 @@ Partial equilibrium at fixed `(r, w)` (~9 s, CPU, `N_w = 150`). Representative o
 ```
   r                 = 0.0300
   w                 = 1.0000
-  participation rate = 0.6960
-  mean hours         = 0.6960
-  mean wealth        = 3.5928
+  participation rate = 0.7001
+  mean hours         = 0.7001
+  mean wealth        = 3.5171
   ΣΛ (mass)          = 1.000000
   V finite           = true
   participation rate by productivity state ε:
-    ε = 0.60  →  P(work) = 0.3062
-    ε = 1.00  →  P(work) = 0.7868
-    ε = 1.40  →  P(work) = 0.9951
-  participation by wealth tercile: low = 0.7576, mid = 0.6548, high = 0.6731
+    ε = 0.60  →  P(work) = 0.3107
+    ε = 1.00  →  P(work) = 0.7931
+    ε = 1.40  →  P(work) = 0.9964
+  participation by wealth tercile: low = 0.8505, mid = 0.6825, high = 0.5608
 ```
 
 V is finite everywhere, Λ is a conserved stationary distribution (mass 1). The **extensive
-margin responds to productivity**: participation rises sharply with `ε` (0.31 → 0.79 → 0.995)
-— productive agents work, low-`ε` agents mostly opt out. The wealth gradient shows the
-reservation-wealth (income) effect from low to mid terciles (0.76 → 0.65); the high tercile
-ticks back up because high-`ε` agents (who almost always work) accumulate the most wealth, so
-the unconditional wealth gradient mixes the income effect with this composition.
+margin responds to productivity**: participation rises sharply with `ε` (0.31 → 0.79 → 0.996)
+— productive agents work, low-`ε` agents mostly opt out. Over the wealth the
+choice faces, participation falls across the terciles (0.85 → 0.68 → 0.56): the reservation-wealth
+(income) effect, in an unconditional gradient that high-`ε` agents, who almost always work and
+accumulate the most wealth, only flatten.

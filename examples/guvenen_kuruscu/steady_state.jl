@@ -3,14 +3,12 @@
 ###########################################################################
 
 # Partial equilibrium (the skill price `R` is exogenous), so there is no market to
-# clear. The "outer loop" is the per-type life-cycle solve plus the cross-type
-# aggregation: for each permanent ability type we run a finite-horizon backward
-# induction over the single `CapitalInvestmentStage` household block, then a forward cohort
-# sweep — the IDENTICAL pattern to `examples/human_capital`, threaded with that
-# type's ability profile through `env`. Then we STACK the per-type cross-sections,
-# weighted by population shares — the `⊕`-over-types as driver-level aggregation. The
-# per-type env threading is the point: each type needs its own `env.a`, so the type
-# heterogeneity is realized in the driver, not inside a household stage.
+# clear. The block is the `⊕`-over-types `product` of the per-type Ben-Porath
+# blocks; `solve_transition_given_env_path!` runs it along an age-indexed `env`
+# path whose ability vector gives each type its own profile, so the whole
+# population's life cycle is one solve. The per-type cross-sections are then read
+# off the block's by-type moments and the solved paths — the `⊕`-over-types as one
+# block, not a driver-side loop.
 #
 # Headline result (the paper's): higher-ability types face a lower effort cost of
 # producing human capital, invest more, and reach higher human capital → a wider
@@ -20,58 +18,52 @@ include("model.jl")
 
 using Printf
 
+"Env for age `t`: the skill price and every type's ability `a(t, k)`, indexed by type position."
+gk_env_at(t::Integer, p = gk_params) = (; R = p.R, a = [ability_at_age(t, k, p) for k in 1:length(p.type_names)])
+
 """
-Solve ONE ability type's Ben-Porath life cycle by finite-horizon backward induction
-+ forward cohort simulation at skill price `R` and the type-`k` ability profile.
-Returns the age profile of mean human capital (`mean_h_by_age`), the per-age cohort
-panel `Λ_panel` (`N_h × N_age`, unit-mass columns), and lifetime moments. This is
-`examples/human_capital`'s solver, indexed by ability type `k`.
+Solve the population's Ben-Porath life cycle with one transition-path solve along
+the age-indexed `env` path: `gk_household`'s per-type blocks run their own slices,
+backward from the terminal `V_{T} = 0` and forward from a unit point mass at `h0`.
+Returns the per-type life-cycle profiles: `mean_h_by_age`, `earnings_by_age`,
+`lifetime_mean_h`, `lifetime_earn`, the age-by-age value `V_by_age`, and the
+`N_h × N_age` cohort panel `Λ_panel`.
 """
-function gk_type_life_cycle(k::Integer, p = gk_params)
-    hh     = gk_household(p)
-    h_axis = GriddedContinuous(p.h_min, p.h_max, p.N_h)
-    h_grid = collect(Float64, axisvalues(h_axis))
-
-    env_at(t) = (; R = p.R, a = ability_at_age(t, k, p))
-
-    # Backward induction: V_by_age[t] is the value at the START of age t.
-    V_by_age = Vector{Array{Float64}}(undef, p.N_age)
-    V_next   = zeros(p.N_h)
-    for t in p.N_age:-1:1
-        V_next      = copy(backward!(hh, V_next, env_at(t)))
-        V_by_age[t] = V_next
-    end
-
-    # Forward cohort sweep: a unit point mass at the grid point nearest h0, pushed
-    # through each age's seated policy (re-seated via a cheap re-backward at env_at(t)).
+function gk_life_cycles(p = gk_params)
+    n_types = length(p.type_names)
+    hh      = gk_household(p)
+    h_grid  = collect(Float64, axis_grid(start_layout(hh), :h))
     i0      = argmin(abs.(h_grid .- p.h0))
-    Λ       = zeros(p.N_h); Λ[i0] = 1.0
-    Λ_panel = zeros(p.N_h, p.N_age)
-    for t in 1:p.N_age
-        Λ_panel[:, t] = Λ
-        backward!(hh, t < p.N_age ? V_by_age[t + 1] : zeros(p.N_h), env_at(t))
-        Λ = copy(forward!(hh, Λ))
-    end
 
-    mean_h_by_age   = vec(sum(h_grid .* Λ_panel; dims = 1))
-    earnings_by_age = p.R .* mean_h_by_age
-    lifetime_mean_h = sum(mean_h_by_age) / p.N_age
-    lifetime_earn   = sum(earnings_by_age)                  # PV-free lifetime earnings (sum over ages)
-    return (; mean_h_by_age, earnings_by_age, lifetime_mean_h, lifetime_earn,
-              Λ_panel, V_by_age, h_grid)
+    env_path = [gk_env_at(t, p) for t in 1:p.N_age]
+    Λ_0      = zeros(length(h_grid), n_types)
+    Λ_0[i0, :] .= 1.0
+    res = solve_transition_given_env_path!(hh, env_path; Λ_0, V_T = zeros(length(h_grid), n_types))
+
+    mean_h_by_age   = [[res.moments_path[t].mean_h[k]        for t in 1:p.N_age] for k in 1:n_types]
+    earnings_by_age = [[res.moments_path[t].mean_earnings[k] for t in 1:p.N_age] for k in 1:n_types]
+    V_by_age        = [[res.V_path[t][:, k] for t in 1:p.N_age] for k in 1:n_types]
+    Λ_panel         = [[res.Λ_path[t][:, k] for t in 1:p.N_age] for k in 1:n_types]
+
+    return [(; mean_h_by_age   = mean_h_by_age[k],
+               earnings_by_age = earnings_by_age[k],
+               lifetime_mean_h = sum(mean_h_by_age[k]) / p.N_age,
+               lifetime_earn   = sum(earnings_by_age[k]),
+               V_by_age        = V_by_age[k],
+               Λ_panel         = reduce(hcat, Λ_panel[k])) for k in 1:n_types]
 end
 
 """
-Solve the Guvenen–Kuruşçu economy: run the per-type Ben-Porath life cycle for every
-permanent ability type, then aggregate the per-type cross-sections weighted by
-population shares (the `⊕`-over-types). Reports per-type mean human capital and
-lifetime earnings, the population-weighted aggregate, and the lifetime-earnings
-inequality across types (the paper's headline). Returns per-type results, the
-weighted age profiles, and a between-type lifetime-earnings spread.
+Solve the Guvenen–Kuruşçu economy: one life-cycle solve of the `⊕`-over-types
+block, then aggregate the per-type cross-sections weighted by population shares.
+Reports per-type mean human capital and lifetime earnings, the population-weighted
+aggregate, and the lifetime-earnings inequality across types (the paper's
+headline). Returns per-type results, the weighted age profiles, and a between-type
+lifetime-earnings spread.
 """
 function gk_economy(p = gk_params; verbosity = 1)
-    n_types = length(p.type_names)
-    per_type = [gk_type_life_cycle(k, p) for k in 1:n_types]
+    n_types  = length(p.type_names)
+    per_type = gk_life_cycles(p)
 
     # Population-weighted aggregate age profiles (the ⊕-over-types cross-section).
     agg_mean_h   = sum(p.type_share[k] .* per_type[k].mean_h_by_age   for k in 1:n_types)

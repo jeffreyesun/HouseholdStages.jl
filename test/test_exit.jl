@@ -1,5 +1,6 @@
 using Test
 using HouseholdStages
+using HouseholdStages: boundaries
 
 # Exit-with-bequest as a COMPOSITE (end-goal §12): `Choice ∘ Utility ∘ Markov` over a transient
 # `:exiting` axis the block layout declares at size 1 and the composite threads `1 → 2 → 2 → 1`. Mass
@@ -95,6 +96,8 @@ end
     # Per-cell mortality as a dep closure (`:x` value = index here): age/health-varying survival.
     exo = ExogenousExit(layout; survival = (; x) -> [0.95, 0.9, 0.7][x], bequest = 0.0)
     backward!(exo, col([4.0, 1.0, 2.0]), NamedTuple())
+    # The forward is that same diagonal: each cell keeps its own survival share, nothing more.
+    @test forward!(exo, col([0.2, 0.5, 0.3])) ≈ [0.95, 0.9, 0.7] .* col([0.2, 0.5, 0.3])
     @test sum(forward_adjoint!(exo, dΛ) .* dV) ≈ sum(dΛ .* backward_adjoint!(exo, dV))
 
     endo = EndogenousExit(layout; bequest = 1.5)
@@ -169,9 +172,9 @@ function exit_block(exit_stage)
     hh = UtilityStage(exit_ss_layout; utility = exit_ss_u) ∘
          TimeDiscountingStage(exit_ss_layout; β = FromEnv(:β)) ∘
          exit_stage ∘
-         MarkovStage(exit_ss_layout; axis = :x, transition_matrix = exit_ss_P) ∘
+         MarkovStage(exit_ss_layout; axis = :x, transition_matrix = exit_ss_P') ∘
          EntryStage(exit_ss_layout; entry = exit_ss_g)
-    return define_moments!(hh; pop = at_end(integrand = 1.0, reduce = sum))
+    return moments_at_end(hh; pop = 1.0)
 end
 
 """

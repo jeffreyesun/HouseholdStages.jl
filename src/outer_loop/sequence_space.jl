@@ -1,8 +1,10 @@
-###################################
-# Sequence-space Jacobians        #
-###################################
+# Sequence-space Jacobians #
+#==========================#
 #
 # The fake-news algorithm at the steady state: anticipation sweeps, expectation vectors, assembly.
+
+# Expectation vectors #
+#---------------------#
 
 """
 Expectation vectors `ℰ_t = (𝐊ᵀ)^t f` of `integrand`, for `t = 0,…,T-1`. Requires the chain's kernels
@@ -13,228 +15,262 @@ expectation_vectors(chain::AbstractStage, integrand::Function, T::Int) =
 
 "The same recursion from a seed `ℰ₀` materialized over the end layout, converted to the chain's eltype."
 function expectation_vectors(chain::AbstractStage, E0::AbstractArray, T::Int)
-    @assert T ≥ 1 "expectation_vectors: T must be at least 1"
-    _assert_block_closes(start_layout(chain), end_layout(chain), "expectation_vectors")
-    E_prev  = eltype_from_chain(chain).(E0)
-    results = [copy(E_prev)]
+    T ≥ 1 || throw(ArgumentError("expectation_vectors: T must be at least 1"))
+    _assert_endomorphism(chain, "expectation_vectors")
+    results = [eltype(chain).(E0)]
     for _ in 2:T
-        E_next = forward_adjoint!(chain, E_prev)
-        push!(results, copy(E_next))
-        E_prev = E_next
+        push!(results, copy(forward_adjoint!(chain, results[end])))
     end
     return results
 end
 
-eltype_from_chain(s::AbstractStage) = eltype(V_start_buffer(s))
+# Seed pullback — a moment's integrand, pulled back to the start of the block #
+#-----------------------------------------------------------------------------#
+
+"The seed on the emitting leaf: its integrand field at full size, pulled through the leaf's own kernel if end-side."
+function _pullback(leaf::AbstractStage, name::Symbol)
+    e = leaf.moments[name]
+    y = similar(V_start_buffer(leaf), layout_size(e.layout)) .= e.field.data
+    return e.moment.side === :start ? y : forward_adjoint!(leaf, y)
+end
+
+function _pullback(chain::ChainStage, name::Symbol)
+    stages = components(chain)
+    k = findfirst(s -> name in moment_names(s), stages)
+    E = _pullback(stages[k], name)
+    for j in (k - 1):-1:1
+        E = forward_adjoint!(stages[j], E)
+    end
+    return E
+end
+
+"Each factor's seed in its own slice, zeros where a factor does not emit `name`."
+function _pullback(p::ProductStage, name::Symbol)
+    seed(c) = name in moment_names(c) ? _pullback(c, name) :
+              fill!(similar(V_start_buffer(c), layout_size(start_layout(c))), 0)
+    return cat(map(seed, components(p))...; dims = axis_position(start_layout(p), p.spec.axis))
+end
+
+"""The expectation recursion's seed `ℰ_1` for moment `name`: its seated integrand pulled back through
+the β-free `forward_adjoint!` of every component before it. Requires the kernels seated by a prior
+`backward!` and the integrand by a `compute_moments!`.
+"""
+function seed_pullback(stage::AbstractStage, name::Symbol)
+    name in moment_names(stage) ||
+        error("seed_pullback: the block emits no moment named :$name; it emits $(moment_names(stage)).")
+    return copy(_pullback(stage, name))
+end
+
+"""
+Expectation vectors `[ℰ_1, …, ℰ_{T-1}]` of the moment `name` over a `T`-period horizon, from the seed
+`ℰ_1 = seed_pullback(stage, name)` — the rows `t ≥ 1` of the fake-news matrix, in order; empty at
+`T = 1`. Requires the block's kernels seated by a prior `backward!(stage, V_terminal, env_ss)` and
+the integrand seated by a `compute_moments!`.
+"""
+function expectation_vectors(stage::AbstractStage, name::Symbol, T::Int)
+    ℰ_1 = seed_pullback(stage, name)
+    T == 1 && return typeof(ℰ_1)[]
+    return expectation_vectors(stage, ℰ_1, T - 1)
+end
+
+# Assembly #
+#----------#
 
 "Cumulate the fake-news matrix `F` into a sequence-space Jacobian along anti-diagonals."
 function J_from_F(F::AbstractMatrix)
     T_lookahead, T = size(F)
     J = copy(F)
-    for t in 2:T
-        for s in 1:(T_lookahead - 1)
-            J[s + 1, t] += J[s, t - 1]
-        end
+    for t in 2:T, s in 1:(T_lookahead - 1)
+        J[s + 1, t] += J[s, t - 1]
     end
     return J
 end
 
-"Assemble the fake-news matrix from `curlyY[t]`, `curlyD[t]` and the `s`-ahead `curlyE[s]`."
-function build_F(curlyY::AbstractVector, curlyD::AbstractVector,
-                 curlyE::AbstractVector)
-    T = length(curlyY)
-    T_lookahead = length(curlyE) + 1
-    @assert length(curlyD) == T "curlyD must have the same length as curlyY (one per shock time)"
-    F = zeros(eltype(curlyY), T_lookahead, T)
-    for t in 1:T
-        F[1, t] = curlyY[t]
-        for s in eachindex(curlyE)
-            F[s + 1, t] = sum(curlyE[s] .* curlyD[t])
-        end
-    end
-    return F
+"Assemble the fake-news matrix: row 1 is `curlyY`, row `s+1` pairs the `s`-ahead `curlyE[s]` with each `curlyD[t]`, in one product."
+function build_F(curlyY::AbstractVector, curlyD::AbstractVector, curlyE::AbstractVector)
+    length(curlyD) == length(curlyY) || throw(DimensionMismatch("curlyD must have the same length as curlyY (one per shock time)"))
+    isempty(curlyE) && return permutedims(curlyY)
+    news = Array(_as_columns(curlyE)' * _as_columns(curlyD))
+    return vcat(permutedims(curlyY), news)
+end
+
+_as_columns(arrays::AbstractVector) = reduce(hcat, vec.(arrays))
+
+
+# The finite-difference step #
+#----------------------------#
+
+"""The step every `:fd` derivative service defaults to, a table over the block's precision: `1e-5` at
+`Float64` and `1e-4` at `Float32`, each the step of smallest worst-case error against the `:dual`
+reference on an Aiyagari chain; any other precision gets the classical `eps(P)^(1/3)`, unmeasured.
+"""
+_default_fd_step(stage::AbstractStage) = _default_fd_step(primal_eltype(eltype(stage)))
+_default_fd_step(::Type{Float64}) = 1e-5                                    # measured
+_default_fd_step(::Type{Float32}) = 1.0f-4                                  # measured
+_default_fd_step(::Type{P}) where {P <: AbstractFloat} = P(eps(P)^(1/3))    # classical, unmeasured
+
+"""`h` at the block's precision `P`, or at its own wider type under `allow_wide_step`; a step `P` cannot
+represent is refused, since dividing a `P` difference by it would widen every
+inner product after it.
+"""
+function _step_at_precision(who::AbstractString, stage::AbstractStage, h::Real, allow_wide_step::Bool)
+    P = primal_eltype(eltype(stage))
+    promote_type(typeof(h), P) === P && return P(h)
+    allow_wide_step || throw(ArgumentError(
+        "$who: the block's precision is $P and h::$(typeof(h)) is wider than it, so the difference " *
+        "quotient and every inner product after it would run at $(promote_type(typeof(h), P)); pass " *
+        "a $P step such as $(repr(P(h))), or `allow_wide_step = true` to differentiate at the wider one."))
+    return h
 end
 
 
 # The driver #
 #------------#
 
-"""
-Sequence-space Jacobians of the chain's moments in its `env` inputs: `J[t, s] = ∂y_t/∂env_s` over a
-`T`-period horizon, rows output dates and columns shock dates (index 1 is date 0 on both). Every
-moment must reduce with `sum`; the steady state at `env_ss` is solved here and left in the buffers.
-Returns a `Dict` keyed by `(input, output)`, bare for a single pair.
+const DEFAULT_N_DUAL = 8
+
+"""Sequence-space Jacobians of the block's moments in its `env` inputs: `J[t, s] = ∂y_t/∂env_s` over a
+`T`-period horizon, rows output dates and columns shock dates (index 1 is date 0 on both). `inputs`
+names the env fields to differentiate and `outputs` the moments, each defaulting to every one the
+block declares; the default does not filter, so a block declaring an array-valued (`by`) moment is
+refused by name until `outputs` names the scalar ones. `mode` is `:fd`, two primal lanes at
+`env_ss ± h`, or `:dual`, one Dual sweep per `n_dual` inputs, which reads no step at all and so
+ignores a wide `h` rather than refusing it. The steady state at `env_ss` is solved here unless the
+buffers already hold it, and is left in them. Returns a `Dict` keyed by `(input, output)` at the
+block's precision, bare for a single pair.
 """
 function compute_fake_news_ssj(stage::AbstractStage, env_ss, T::Int;
-                               inputs=nothing, outputs=nothing,
-                               mode::Symbol=:fd, h::Real=1e-5, n_dual::Int=4)
+                               inputs=nothing, outputs=nothing, mode::Symbol=:fd, h::Real=_default_fd_step(stage),
+                               allow_wide_step::Bool=false, n_dual::Int=DEFAULT_N_DUAL)
+    Fs = _fake_news_matrices("compute_fake_news_ssj", stage, env_ss, T; inputs, outputs, mode, h, allow_wide_step, n_dual)
+    return _wrap_result(_at_precision(stage, Dict(pair => J_from_F(F) for (pair, F) in Fs)))
+end
+
+"""The fake-news matrices behind `compute_fake_news_ssj`, before cumulation: `F[t, s]` is the date-`t`
+response to news at date 0 of a shock at date `s`, so the `k`-th diagonal's sum is the `k`-th Laurent
+coefficient of the block's symbol. Same keywords and keying as that driver, at the eltype the
+assembly ran at.
+"""
+compute_fake_news_matrix(stage::AbstractStage, env_ss, T::Int;
+                         inputs=nothing, outputs=nothing, mode::Symbol=:fd, h::Real=_default_fd_step(stage),
+                         allow_wide_step::Bool=false, n_dual::Int=DEFAULT_N_DUAL) =
+    _wrap_result(_fake_news_matrices("compute_fake_news_matrix", stage, env_ss, T; inputs, outputs, mode, h, allow_wide_step, n_dual))
+
+_wrap_result(by_pair::Dict) = length(by_pair) == 1 ? only(values(by_pair)) : by_pair
+
+_at_precision(stage::AbstractStage, by_pair::AbstractDict) =
+    Dict(pair => convert(Matrix{primal_eltype(eltype(stage))}, M) for (pair, M) in by_pair)
+
+"The fake-news matrices of every requested pair; the step is resolved before the base point is solved, and `:dual` reads none."
+function _fake_news_matrices(who::AbstractString, stage::AbstractStage, env_ss, T::Int;
+                             inputs, outputs, mode::Symbol, h::Real, allow_wide_step::Bool, n_dual::Int)
+    step = mode === :fd ? _step_at_precision(who, stage, h, allow_wide_step) : h
     (; V_ss, Λ_ss, in_names, out_names) =
-        _derivative_service_setup("compute_fake_news_ssj", stage, env_ss, inputs, outputs, mode)
+        _derivative_service_setup(who, stage, env_ss, inputs, outputs, mode)
 
-    curlyE = Dict(o => expectation_vectors(stage, _moment_seed(stage, o, env_ss), T) for o in out_names)
+    curlyE = Dict(o => expectation_vectors(stage, o, T) for o in out_names)   # [ℰ_1, …, ℰ_{T-1}]
 
-    jacs = Dict{Tuple{Symbol, Symbol}, Matrix{Float64}}()
+    Fs = Dict{Tuple{Symbol, Symbol}, Matrix{mode === :fd ? promote_type(eltype(V_ss), typeof(step)) : eltype(V_ss)}}()
     for chunk in Iterators.partition(in_names, mode === :dual ? n_dual : 1)
-        YDs = _fake_news_YD(stage, env_ss, V_ss, Λ_ss, T, Tuple(chunk), Val(mode); h, out_names)
+        YDs = _fake_news_YD(stage, env_ss, V_ss, Λ_ss, T, Tuple(chunk), Val(mode); h=step, out_names)
         for (input, (; curlyD, curlyY)) in zip(chunk, YDs), output in out_names
-            jacs[(input, output)] = J_from_F(build_F(curlyY[output], curlyD, curlyE[output][2:end]))
+            Fs[(input, output)] = build_F(curlyY[output], curlyD, curlyE[output])
         end
     end
     # Leave the buffers at the steady state.
     copyto!(V_start_buffer(stage), V_ss)
     copyto!(Λ_end_buffer(stage),   Λ_ss)
-    return _wrap_result(jacs)
+    return Fs
 end
 
-"""
-Check the preconditions, seat the steady state of `env_ss`, and resolve the input/output name tuples.
-"""
-function _derivative_service_setup(who::AbstractString, stage::ChainStage, env_ss,
+"Check the preconditions, seat the steady state of `env_ss`, and resolve the input and output names."
+function _derivative_service_setup(who::AbstractString, stage::AbstractStage, env_ss,
                                    inputs, outputs, mode::Symbol)
-    moments = stage.spec.moments
-    @assert !isempty(moments) "$who: the chain has no moments attached; call define_moment! first."
-    for (name, mspec) in moments
-        mspec.reduce === sum ||
-            error("$who: moment :$name reduces with `$(mspec.reduce)`; the assembly is bilinear in " *
-                  "(f, Λ), so every moment on the chain must use `reduce = sum`.")
-    end
-    mode in (:fd, :dual) || error("$who: mode = :$mode; the implemented modes are :fd and :dual.")
-    _assert_block_closes(stage.buffer, who)
+    out_names = _output_names(who, stage, outputs)
+    mode in (:fd, :dual) || throw(ArgumentError("$who: mode = :$mode; the implemented modes are :fd and :dual."))
+    _assert_endomorphism(stage, who)
     _check_tangent_grade(who, stage.spec, mode)
 
-    in_names  = inputs  === nothing ? Tuple(chain_env_names(stage)) : Tuple(inputs)
-    out_names = outputs === nothing ? Tuple(keys(moments))          : Tuple(outputs)
+    in_names = inputs === nothing ? Tuple(effective_env_slice(stage)) : Tuple(inputs)
     isempty(in_names) &&
-        error("$who: the chain declares no env fields — it reads `env` only through user closures, " *
-              "which the package does not introspect. Name the fields to differentiate, as in " *
-              "`inputs = (:r,)`.")
-    return (; _seat_base_point!(who, stage, env_ss)..., in_names, out_names)
+        error("$who: the block declares no env fields (it reads `env` only through closures, which are not introspected); name the fields to differentiate, as in `inputs = (:r,)`.")
+    base = _seat_base_point!(stage, env_ss)
+    compute_moments!(stage, base.Λ_ss, env_ss)   # the seeds the fake-news pullback reads
+    return (; base..., in_names, out_names)
+end
+
+"The moments a derivative service differentiates, every one the block emits or those in `outputs`, each checked to exist and to be a scalar."
+function _output_names(who::AbstractString, stage::AbstractStage, outputs)
+    names = moment_names(stage)
+    !isempty(names) || throw(ArgumentError("$who: the block emits no moments; attach some with `with_moments(stage; …)` first."))
+    out_names = outputs === nothing ? names : Tuple(outputs)
+    unknown   = filter(o -> !(o in names), out_names)
+    isempty(unknown) || error("$who: outputs $unknown are not moments this block emits; it emits $names.")
+    m      = moments(stage)
+    arrays = filter(o -> !(m[o] isa Number), out_names)
+    isempty(arrays) || error("$who: outputs $arrays are array-valued (a `by` moment); the derivative services take scalar outputs only — name scalar moments in `outputs`.")
+    return out_names
 end
 
 "The tolerance the derivative services solve their own steady state to."
 const SS_PRECONDITION_TOL = 1e-11
 
+"""Seat the steady state of `env_ss` in the block's buffers, unless they already hold one, and return
+it as `(; V_ss, Λ_ss)`.
 """
-Seat the steady state of `env_ss` in the chain's buffers and return it as `(; V_ss, Λ_ss)`.
-"""
-function _seat_base_point!(who::AbstractString, stage::ChainStage, env_ss)
+function _seat_base_point!(stage::AbstractStage, env_ss)
     V, Λ = copy(V_start_buffer(stage)), copy(Λ_end_buffer(stage))
-    seated = !all(iszero, Λ) && all(r -> r.residual ≤ r.bar,
-                                    _steady_state_residuals(stage, env_ss, V, Λ))
-    seated && return (; V_ss = V, Λ_ss = Λ)
-
-    res = solve_steady_state_given_env!(stage, env_ss;
-                                        vfi_tol    = SS_PRECONDITION_TOL,
-                                        lambda_tol = SS_PRECONDITION_TOL,
-                                        Λ_init     = all(iszero, Λ) ? nothing : Λ)
-    _assert_at_steady_state(who, stage, env_ss, res.V, res.Λ)
+    !all(iszero, Λ) && _is_steady_state(stage, env_ss, V, Λ) && return (; V_ss = V, Λ_ss = Λ)
+    res = solve_steady_state_given_env!(stage, env_ss; vfi_tol = SS_PRECONDITION_TOL, lambda_tol = SS_PRECONDITION_TOL,
+                                        Λ_init = all(iszero, Λ) ? nothing : Λ)
     return (; V_ss = res.V, Λ_ss = res.Λ)
 end
 
-"Refuse a block that is not a chain."
-_derivative_service_setup(who::AbstractString, stage::AbstractStage, args...) =
-    error("$who: moments attach at the end of a chain, so a derivative service is keyed on " *
-          "`ChainStage`; a $(nameof(typeof(stage))) carries no moment surface. Wrap it in a chain " *
-          "— `IdentityStage(start_layout(block)) ∘ block` — to give it one.")
-
-"""
-How a derivative service handles a `:wrong_object` component: `:fd` warns and runs, `:dual` errors.
-"""
-function _check_tangent_grade(who::AbstractString, spec::AbstractStageSpec, mode::Symbol)
-    hard = _wrong_object_names(spec)
-    isempty(hard) && return nothing
-    mode === :dual && error("$who: $hard is `:wrong_object` (see `tangent_grade`) — a hard argmax " *
-        "has no tangent to seat, so no Dual-eltype chain over it exists. Use `mode = :fd` for the " *
-        "h-fragile primal-difference estimate, or replace the stage by a `LogitChoiceStage` or a " *
-        "`ContinuousArgmaxStage`, which do carry tangents.")
-    @warn "$who: $hard is `:wrong_object` (see `tangent_grade`) — this Jacobian is h-fragile " *
-        "within `h` of a switch."
-    return nothing
-end
-
-"""
-The type names of a spec's `:wrong_object` leaves, found by recursing through the composites.
-"""
-_wrong_object_names(spec::AbstractStageSpec) =
-    tangent_grade(spec) === :wrong_object ? (nameof(typeof(spec)),) : ()
-_wrong_object_names(spec::ChainStageSpec)   = _wrong_object_names(spec.stages)
-_wrong_object_names(spec::ProductStageSpec) = _wrong_object_names(spec.components)
-_wrong_object_names(specs::Tuple) =
-    mapreduce(_wrong_object_names, (a, b) -> (a..., b...), specs; init=())
-
-"Refuse a `(V_ss, Λ_ss)` outside the residual bars."
-_assert_at_steady_state(who::AbstractString, stage::ChainStage, env_ss, V_ss, Λ_ss) =
-    foreach(r -> _assert_fixpoint_residual(who, r),
-            _steady_state_residuals(stage, env_ss, V_ss, Λ_ss))
-
-"""
-One `backward!` against `V` and one `forward!` against `Λ`, as `(what, verb, residual, bar)` each.
-"""
-function _steady_state_residuals(stage::ChainStage, env_ss, V, Λ)
+"Whether one `backward!` moves `V` and one `forward!` moves `Λ` by less than their bars; the buffers are left as they were."
+function _is_steady_state(stage::AbstractStage, env_ss, V, Λ)
     residual_V = _sup_norm_diff(backward!(stage, V, env_ss), V)
     copyto!(V_start_buffer(stage), V)
     residual_Λ = _sup_norm_diff(forward!(stage, Λ), Λ)
     copyto!(Λ_end_buffer(stage), Λ)
-    return ((what = "value",        verb = "backward", residual = residual_V,
-             bar  = 1e-6 * (1 + _finite_sup_norm(V))),
-            (what = "distribution", verb = "forward",  residual = residual_Λ, bar = 1e-10))
+    return residual_V ≤ 1e-6 * (1 + _finite_sup_norm(V)) && residual_Λ ≤ 1e-10
 end
 
-"Report the failure when one of the two steady-state residuals exceeds its bar."
-_assert_fixpoint_residual(who, r) =
-    r.residual ≤ r.bar ||
-        error("$who: solving the steady state at this env left the $(r.what) still short of a " *
-              "fixed point — one `$(r.verb)!` moves it by $(r.residual), against a bar of " *
-              "$(r.bar). The solve did not converge at `$(SS_PRECONDITION_TOL)`, which is a " *
-              "property of the chain and this `env` rather than of the call: check that the " *
-              "kernels contract (a discount factor below 1) and that the block is solvable here.")
-
-"A single `(input, output)` pair unwraps to the bare matrix; several stay a Dict."
-_wrap_result(jacs::Dict) = length(jacs) == 1 ? first(values(jacs)) : jacs
-
-"""
-The expectation recursion's seed `ℰ₀ = ∂y/∂Λ`: moment `name`'s integrand materialized full-size.
-"""
-function _moment_seed(stage::ChainStage, name::Symbol, env)
-    out_layout = end_layout(stage)
-    E0 = Array{eltype_from_chain(stage)}(undef, layout_size(out_layout))
-    E0 .= _integrand_grid(out_layout, stage.spec.moments[name].integrand, env)
-    return E0
-end
-
-"""
-The `u = 0…T−1` anticipation loop, `env₀` then `env_ss`; `record!(u, image, moments)` must copy.
-"""
-function _anticipation_sweep!(record!, chain::ChainStage, env₀, env_ss, V₀, Λ_ss, T::Int)
-    V   = copy(backward!(chain, V₀, env₀))
-    img = forward!(chain, Λ_ss)
-    record!(0, img, compute_moments(chain, img, env₀))
-    for u in 1:(T - 1)
-        V   = copy(backward!(chain, V, env_ss))
-        img = forward!(chain, Λ_ss)
-        record!(u, img, compute_moments(chain, img, env_ss))
-    end
+"A `:wrong_object` component: `:fd` warns and runs, `:dual` refuses."
+function _check_tangent_grade(who::AbstractString, spec::AbstractStageSpec, mode::Symbol)
+    hard = _wrong_object_names(spec)
+    isempty(hard) && return nothing
+    mode === :dual && error("$who: $hard is `:wrong_object` (see `tangent_grade`): a hard argmax has no tangent to seat, so no Dual chain over it exists; use `mode = :fd`, or a `LogitChoiceStage` or `ContinuousArgmaxStage`, which carry tangents.")
+    @warn "$who: $hard is `:wrong_object` (see `tangent_grade`); this Jacobian is h-fragile within `h` of a switch."
     return nothing
 end
 
-"""
-One `:fd` lane: a fresh `Float64` chain swept over the `T` distances from `env₀ = env_ss + δ·e_input`.
-"""
-function _fd_lane(stage::ChainStage, env_ss, V_ss, Λ_ss, T::Int, input::Symbol, δ::Real)
-    chain = ChainStage(stage.spec, boundaries(stage), interiors(stage))
-    imgs  = Vector{typeof(Λ_ss)}(undef, T)
-    moms  = Vector{NamedTuple}(undef, T)
-    _anticipation_sweep!(chain, _perturb(env_ss, input, δ), env_ss, V_ss, Λ_ss, T) do u, img, m
-        imgs[u + 1] = copy(img)
-        moms[u + 1] = m
-    end
-    return (imgs, moms)
+function _wrong_object_names(spec::AbstractStageSpec)
+    isempty(components(spec)) || return _flatmap(_wrong_object_names, components(spec))
+    return tangent_grade(spec) === :wrong_object ? (nameof(typeof(spec)),) : ()
 end
 
-"""
-The lanes for `mode = :fd`: two primal sweeps at `env_ss ± h`, differenced into `𝒟_u` and `𝒴_u`.
-"""
-_fake_news_YD(stage::ChainStage, env_ss, V_ss, Λ_ss, T::Int, inputs::Tuple, ::Val{:fd};
+"One period of `chain` at `env`: `V` pulled back and `Λ` pushed forward, each as a copy, and the moments paired."
+function _period!(chain::AbstractStage, V, Λ, env; env_changed::Bool)
+    V̂, Λ̂ = copy(backward!(chain, V, env; env_changed)), copy(forward!(chain, Λ))
+    compute_moments!(chain, Λ, env; env_changed)
+    return V̂, Λ̂, moments(chain)
+end
+
+"The anticipation loop: the block swept at `env₀`, then at `env_ss` for `T − 1` more distances; the chain-end images, the moments each sweep paired, and the last `V`."
+function _anticipation_sweep!(chain::AbstractStage, env₀, env_ss, V₀, Λ_ss, T::Int)
+    imgs, moms, V = Vector{typeof(Λ_ss)}(undef, T), Vector{typeof(moments(chain))}(undef, T), V₀
+    for u in 0:(T - 1)                                  # env moves at u = 0 and u = 1 only
+        V, imgs[u + 1], moms[u + 1] = _period!(chain, V, Λ_ss, u == 0 ? env₀ : env_ss; env_changed = u <= 1)
+    end
+    return (imgs, moms, V)
+end
+
+_fd_lane(stage::AbstractStage, env_ss, V_ss, Λ_ss, T::Int, input::Symbol, δ::Real) =
+    _anticipation_sweep!(with_eltype(stage, primal_eltype(eltype(stage))), _perturb(env_ss, input, δ),
+                         env_ss, V_ss, Λ_ss, T)
+
+"`mode = :fd`: two primal sweeps at `env_ss ± h`, differenced into `𝒟_u` and `𝒴_u` at the block's precision."
+_fake_news_YD(stage::AbstractStage, env_ss, V_ss, Λ_ss, T::Int, inputs::Tuple, ::Val{:fd};
               h::Real, out_names) =
     map(inputs) do input
         (imgs_p, moms_p) = _fd_lane(stage, env_ss, V_ss, Λ_ss, T, input, +h)
@@ -243,36 +279,25 @@ _fake_news_YD(stage::ChainStage, env_ss, V_ss, Λ_ss, T::Int, inputs::Tuple, ::V
            curlyY = Dict(o => [(moms_p[u][o] - moms_m[u][o]) / 2h for u in 1:T] for o in out_names))
     end
 
-"The private tag the `:dual` lane gives its Duals."
 struct FakeNewsProbe end
 const FakeNewsTag = typeof(ForwardDiff.Tag(FakeNewsProbe(), Float64))
 
-"""
-The lanes for `mode = :dual`: one Dual-eltype chain swept once, reading `𝒟_u` and `𝒴_u` off partials.
-"""
-function _fake_news_YD(stage::ChainStage, env_ss, V_ss, Λ_ss, T::Int, inputs::Tuple, ::Val{:dual};
+"`mode = :dual`: one Dual chain swept once, `𝒟_u` and `𝒴_u` read off its partials; `h` goes unread."
+function _fake_news_YD(stage::AbstractStage, env_ss, V_ss, Λ_ss, T::Int, inputs::Tuple, ::Val{:dual};
                        h::Real, out_names)
-    TD    = ForwardDiff.Dual{FakeNewsTag, Float64, length(inputs)}
-    chain = ChainStage(stage.spec, boundaries(stage), interiors(stage), TD)
-    YD    = map(_ -> (; curlyD = Vector{typeof(Λ_ss)}(undef, T),
-                        curlyY = Dict(o => Vector{Float64}(undef, T) for o in out_names)), inputs)
-    _anticipation_sweep!(chain, _seed_env(env_ss, inputs, TD), env_ss,
-                         TD.(V_ss), TD.(Λ_ss), T) do u, img, moms
-        for (k, yd) in enumerate(YD)
-            yd.curlyD[u + 1] = ForwardDiff.partials.(img, k)
-            for o in out_names
-                yd.curlyY[o][u + 1] = ForwardDiff.partials(moms[o], k)
-            end
-        end
+    TD = ForwardDiff.Dual{FakeNewsTag, primal_eltype(eltype(stage)), length(inputs)}
+    (imgs, moms, _) = _anticipation_sweep!(with_eltype(stage, TD), _seed_env(env_ss, inputs, TD), env_ss,
+                                           TD.(V_ss), TD.(Λ_ss), T)
+    return map(eachindex(inputs)) do k
+        (; curlyD = [ForwardDiff.partials.(img, k) for img in imgs],
+           curlyY = Dict(o => [ForwardDiff.partials(m[o], k) for m in moms] for o in out_names))
     end
-    return YD
 end
 
-"""
-`env` lifted to the Dual eltype `TD`, with a unit partial in direction `k` on `inputs[k]`.
-"""
+"`env` lifted to the Dual eltype `TD`, with a unit partial in direction `k` on `inputs[k]`."
 function _seed_env(env, inputs::Tuple, ::Type{TD}) where {TD}
     N    = length(inputs)
-    seed = ntuple(k -> TD(Float64(env[inputs[k]]), ForwardDiff.Partials(ntuple(j -> Float64(j == k), N))), N)
+    P    = ForwardDiff.valtype(TD)
+    seed = ntuple(k -> TD(P(env[inputs[k]]), ForwardDiff.Partials(ntuple(j -> P(j == k), N))), N)
     return merge(env, NamedTuple{inputs}(seed))
 end

@@ -1,6 +1,5 @@
-################################################################
 # HouseholdStagesCUDAExt — the stratified driver on the device #
-################################################################
+#==============================================================#
 # One kernel serves every stage: a thread takes one stratum, slices its payloads with the package's
 # own `_slice`, and runs the op body through those views.
 #
@@ -35,14 +34,16 @@ function _fiber_kernel!(op, adim::Val, out, rest::Vararg{Any,M}) where {M}
     return
 end
 
-# The op rides into the kernel by value, so its captures — a user cost closure, `env` — must be isbits.
-#TODO `isbits` over the whole op is stricter than needed for an array-carrying env the cost never
-# reads; split the env if that ever bites.
+# The op rides into the kernel by value, as `@cuda` converts it at launch: a device array on the op
+# becomes a device pointer and crosses, a host array does not.
+#TODO A host array on an env the op never reads still disqualifies it, because `cudaconvert` carries
+# that array through untouched; split the env if that ever bites.
 "GPU implementation of the package's stratified driver — one thread per stratum, in 256-thread blocks."
-function HS._stratified!(op::HS.AbstractFiberOp, adim::Val, out::CuArray,
+function HS._stratified!(op, adim::Val, out::CuArray,
                          rest::Vararg{Any,M}) where {M}
-    isbits(op) || error("$(typeof(op)) rides into the kernel by value, so its fields must be " *
-                        "isbits; a cost closure or env capturing an array keeps its stage on host arrays.")
+    isbits(cudaconvert(op)) ||
+        error("$(typeof(op)) rides into the kernel by value, so its fields must be " *
+              "isbits; a cost closure or env capturing a host array keeps its stage on host arrays.")
     nstrata = length(HS._strata(size(out), adim))
     @cuda threads=256 blocks=cld(nstrata, 256) _fiber_kernel!(op, adim, out,
                                                               map(_as_device, rest)...)

@@ -3,10 +3,11 @@
 #####################################################################
 
 # A life-cycle human-capital model. The household block is ONE existing library
-# stage — `CapitalInvestmentStage` on a human-capital axis `:h` — with NO bespoke
+# composition — `ArgmaxStage` on a human-capital axis `:h` over the pairwise
+# investment reward, discounted by `TimeDiscountingStage` — with NO bespoke
 # household stage rolled here. The whole point of this Part-3 example:
 #
-#     Household block = CapitalInvestmentStage(:h)
+#     Household block = ArgmaxStage(:h) ∘ TimeDiscountingStage
 #
 # From human capital `h` the agent picks next-period `h'`, paying a convex
 # effort cost on gross investment `i = h' − (1−δ)h` and earning the rental flow
@@ -20,9 +21,9 @@
 # policy `h ↦ h'(h)` is monotone, so a stationary infinite-horizon sweep would
 # collapse the cross-section to a point mass. The life-cycle (finite-horizon)
 # structure is what spreads `h` — and it is also exactly HVY. An ability axis is
-# deliberately NOT added: `CapitalInvestmentStage`'s `production`/`effort_cost` are
-# `(value; env)` closures that build an `(h', h)` reward with no second-axis dep,
-# so a Markov ability state would be economically inert through the stage. The
+# deliberately NOT added: the investment reward is a pairwise `(; before, after,
+# env)` closure with no second-axis dep, so a Markov ability state would be
+# economically inert through the stage. The
 # age-specific ability PROFILE instead enters through `env` each age — that is
 # driver logic (the finite-horizon backward/forward in `steady_state.jl`), not a
 # household stage.
@@ -33,8 +34,7 @@
 #   effort_cost(i; env) = env.R · (i / env.a)^{1/γ}.
 # With `γ ∈ (0,1)` this is convex in `i` (exponent `1/γ > 1`), so the reward
 # `R·h − effort_cost(h' − (1−δ)h)` is supermodular in `(h', h)` (cross-partial
-# `(1−δ)·cost'' ≥ 0`) and `CapitalInvestmentStage`'s divide-and-conquer monotone solve is
-# valid. Higher ability `a` lowers the cost — the engine of the life-cycle.
+# `(1−δ)·cost'' ≥ 0`) and the argmax's monotone structure holds. Higher ability `a` lowers the cost — the engine of the life-cycle.
 
 using HouseholdStages
 
@@ -72,24 +72,26 @@ end
 #----------------------------------------------#
 
 """
-Build the Ben-Porath human-capital household block — a single library
-[`CapitalInvestmentStage`](@ref) on the `:h` axis, with `mean_h = ∫ h dΛ` and
-`mean_earnings = ∫ R·h dΛ` attached. No bespoke household stage; the age profile
-is threaded through `env` by the finite-horizon driver.
+Build the Ben-Porath human-capital household block — an [`ArgmaxStage`](@ref) on the
+`:h` axis over the pairwise investment reward `R·h − effort_cost(h' − (1−δ)h)`,
+discounted by a [`TimeDiscountingStage`](@ref), with `mean_h = ∫ h dΛ` and
+`mean_earnings = ∫ R·h dΛ` attached after the choice and `mean_h_start = ∫ h dΛ`
+before it, the age profile the finite-horizon transition solve reports. No bespoke
+household stage; the age profile is threaded through `env` by the driver.
 """
 function human_capital_household(p = human_capital_params)
     layout = GriddedLayout(
         :h => GriddedContinuous(p.h_min, p.h_max, p.N_h),
     )
 
-    invest = CapitalInvestmentStage(layout;
-        β               = p.β,
-        depreciation    = p.δ,
-        production      = (h; env) -> env.R * h,
-        effort_cost     = (i; env) -> i <= 0 ? 0.0 : env.R * (i / env.a)^(1 / p.γ))
-        # defaults: (; axis = :h)
+    effort_cost(i; env) = i <= 0 ? 0.0 : env.R * (i / env.a)^(1 / p.γ)
+    invest = ArgmaxStage(layout; axis = :h,
+        reward = (; before, after, env) -> env.R * before -
+            effort_cost(max(after - (1 - p.δ) * before, 0.0); env)) ∘
+        TimeDiscountingStage(layout; β = p.β)
 
-    return define_moments!(invest;
-        mean_h        = at_end(integrand = :h, reduce = sum),
-        mean_earnings = at_end(integrand = (; h, env) -> env.R * h, reduce = sum))
+    return with_moments(invest;
+        mean_h        = at_end(:h),
+        mean_earnings = at_end((; h, env) -> env.R * h),
+        mean_h_start  = at_start(:h))
 end

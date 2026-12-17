@@ -13,11 +13,11 @@
 # share is the CGM signature.
 #
 # The household block is the life-cycle Aiyagari chain with a portfolio
-# stage APPENDED — and nothing else. It is `replicate_age` of a `∘`-chain
-# of FOUR existing library stages:
+# stage APPENDED — and nothing else. It is a `∘`-chain of FOUR existing
+# library stages, run along the age-indexed env path by the exported
+# `solve_transition_given_env_path!` (`steady_state.jl`):
 #
-#     replicate_age(IncomeShock ∘ Receipt ∘ ConsumptionSavings ∘ Portfolio,
-#                   N; axis = :age)
+#     IncomeShock ∘ Receipt ∘ ConsumptionSavings ∘ Portfolio
 #
 #   IncomeShock — `MarkovStage` on the income axis (persistent earnings risk).
 #   Receipt     — `WealthChangeStage` `b ↦ b + y(age)·ε` (cash-on-hand). NOTE
@@ -36,12 +36,12 @@
 #                 leg `R_f` plays the role of the life_cycle `(1+r)`.
 #
 # **No bespoke household stage is rolled here** — this is exactly the
-# `examples/portfolio` chain, wrapped in the `examples/life_cycle`
-# `replicate_age` finite-horizon driver.
+# `examples/portfolio` chain, run along the age-indexed env path by the exported
+# `solve_transition_given_env_path!` in `steady_state.jl`.
 #
-# The finite-horizon solve (backward sweep threading the continuation value
-# across ages, then a forward cohort simulation) is example-side outer-loop
-# logic in `steady_state.jl`, identical in shape to the life_cycle driver.
+# The finite-horizon solve is `solve_transition_given_env_path!` with the
+# age-earnings hump `y(age)` riding in `env`: one backward sweep from the zero
+# terminal continuation, then one forward sweep carrying the newborn cohort.
 # Returns and the age-earnings profile are exogenous (partial equilibrium).
 
 using HouseholdStages
@@ -138,36 +138,33 @@ end
 #--------------------------#
 
 """
-The CGM life-cycle portfolio block: `replicate_age(IncomeShock ∘ Receipt ∘
-ConsumptionSavings ∘ Portfolio, N; axis = :age)` with a life-cycle
-`mean_wealth` moment attached. The within-period chain is the
-`examples/portfolio` chain; `replicate_age` stacks `N` age-specific copies
-along an `:age` axis (which enters the layout as a size-1 singleton the
-product grows to `N`). Returns the moment-attached `ProductStage`; the
-backward+forward sweep that wires the age-slices together lives in
-`steady_state.jl`.
+The CGM life-cycle portfolio block: `IncomeShock ∘ Receipt ∘ ConsumptionSavings ∘
+Portfolio`, one within-period chain with `mean_wealth` for the cohort entering
+it, `mean_consumption` on the savings leaf and `mean_risky_share` on the
+portfolio leaf. `steady_state.jl` runs the chain along the age-indexed env path
+with `solve_transition_given_env_path!`, which carries the age-earnings hump
+`y(age)` in `env` and pairs each age's moments with the cohort entering it.
 """
 function cgm_household(p = cgm_params)
     layout = GriddedLayout(
         :wealth => GriddedContinuous(p.w_min, p.w_max, p.N_w; spacing = :log),
         :income => Discrete(p.ε_grid),
-        :age => Discrete([1]),
     )
 
-    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_ε)
+    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_ε')
     receipt = WealthChangeStage(layout;                                       # cash-on-hand x = b + y(age)·ε
         wealth_post = (; wealth, income, env) -> wealth + env.y * income)        # NO (1+r): the portfolio stage carries the return
-    savings = ConsumptionSavingsStage(layout;
-        β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)),
-    )
+    savings = with_moments(ConsumptionSavingsStage(layout;
+            β       = p.β,
+            utility = (; c) -> u_crra(c, Val(p.σ)));
+        mean_consumption = at_start(consumption()))
     # Gaussian excess-return moments matched to the two-point lottery's excess returns.
     μx = sum(p.p_risky .* (p.R_risky .- p.R_f))                               # 0.05
     σx = sqrt(sum(p.p_risky .* (p.R_risky .- p.R_f) .^ 2) - μx^2)             # 0.21
-    portfolio = GaussianLoadingStage(layout;                                     # next wealth b'·(R_f + θ·(μ_x + σ_x·Z))
-        anchor = p.R_f, increment_mean = μx, increment_sd = σx, loading_bounds = p.share_bounds)
+    portfolio = with_moments(GaussianLoadingStage(layout;                        # next wealth b'·(R_f + θ·(μ_x + σ_x·Z))
+            anchor = p.R_f, increment_mean = μx, increment_sd = σx, loading_bounds = p.share_bounds);
+        mean_risky_share = at_start((; cell) -> cell.θstar))
 
-    age_chain = shock ∘ receipt ∘ savings ∘ portfolio
-    hh = replicate_age(age_chain, p.N; axis = :age)
-    return define_moments!(hh; mean_wealth = at_end(integrand = :wealth, reduce = sum))
+    return with_moments(shock ∘ receipt ∘ savings ∘ portfolio;
+                        mean_wealth = at_start(:wealth))
 end

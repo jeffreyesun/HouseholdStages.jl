@@ -8,35 +8,44 @@ distribution. That cross-type widening is the paper's headline.
 ## Household block — existing stages only
 
 ```
-Household block (per type) = CapitalInvestmentStage(:h)
-Population                  = ⊕_type [ CapitalInvestmentStage(:h) ]
+block(type k) = ArgmaxStage(:h) ∘ TimeDiscountingStage
+Population    = product(block(1), …, block(n); axis = :type)
 ```
 
 The household block **per ability type** is exactly `examples/human_capital`'s
-single `CapitalInvestmentStage` on the `:h` axis: from human capital `h` the agent chooses
-`h'`, paying a convex effort cost `effort_cost(i; env) = R·(i/a)^{1/γ}` on gross
-investment `i = h' − (1−δ)h` and earning `R·h`. The skill price `R` and the
-type-specific ability profile `a` arrive through `env`.
+single investment block on the `:h` axis — an `ArgmaxStage` discounted by a
+`TimeDiscountingStage`: from human capital `h` the agent chooses
+`h'`, with pairwise reward `R·h − effort_cost(h' − (1−δ)h; env)` where
+`effort_cost(i; env) = R·(i/a)^{1/γ}` is a convex cost on gross
+investment `i = h' − (1−δ)h` and `R·h` is the flow. The skill price `R` and the
+type-specific ability path `a(t)` arrive through `env`.
 
-## Where the `⊕`-over-types lives: the driver
+## Where the `⊕`-over-types lives: `product` along a `:type` axis
 
-`CapitalInvestmentStage`'s `production`/`effort_cost` are `(value; env)` closures that read
-**only** the operative axis value plus `env` — they cannot read a second `:type`
-axis. A literal `⊕` of stages on a `:type` group axis would need a different `env.a`
-per group slab within one `backward!`/`forward!` call, which the single shared `env`
-cannot provide. So the `⊕`-over-types is realized at the **driver level**: run the
-finite-horizon Ben-Porath life cycle once per ability type (each with its own
-`env.a` profile, the IDENTICAL backward+forward pattern as `examples/human_capital`),
-then stack the per-type cross-sections weighted by population shares. The per-type
-`env`-threading is the point — each type genuinely needs its own ability path.
+The population is the **direct sum** of the per-type blocks, built with the
+package's `product` along a `:type` axis. Each block declares `:type` a size-1
+singleton; `product` grows it to one slice per type, and the block's stages run
+each type's slice independently (no transition across types — a household keeps
+its type forever). The per-type ability path rides `env.a`, a vector indexed by
+the type's position; each block's reward closure captures its own type index, so
+one shared `env` hands every type its own ability.
+
+## The life-cycle solve
+
+`solve_transition_given_env_path!` runs the block along an age-indexed `env`
+path: the backward sweep is the finite-horizon Ben-Porath induction from
+`V_{N_age+1} = 0`, and the forward sweep pushes a unit point mass at `h0` through
+every age. The block's `mean_h` and `mean_earnings` moments keep `:type`, so the
+driver reads the per-type age profiles off one solve and aggregates them by
+population share.
 
 ## Driver (example-side, allowed)
 
 `steady_state.jl`:
-- `gk_type_life_cycle(k)` — solves one ability type's life cycle (the
-  `human_capital` solver, indexed by type `k`).
-- `gk_economy()` — loops over types, aggregates the per-type cross-sections by
-  population share, and reports the cross-type comparison.
+- `gk_life_cycles()` — one transition-path solve of the block, sliced into the
+  per-type life-cycle profiles and cohort panels.
+- `gk_economy()` — aggregates the per-type cross-sections by population share and
+  reports the cross-type comparison.
 
 Three ability types (`low`/`mid`/`high`, shares `0.30/0.40/0.30`) differ in their
 `(a_young, a_old)` ability profiles.

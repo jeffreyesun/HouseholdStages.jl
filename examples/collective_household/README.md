@@ -24,8 +24,8 @@ utility = (cell, c; env) ->
 
 Members differ in CRRA curvature (`σ_A = 1.5`, `σ_B = 3.0`), so even at a
 fixed weight the household's effective curvature is a member-weighted blend —
-the collective content. `u_crra` masks `c ≤ 0` to `-Inf`. No new stage, no
-extra `utility_axes`.
+the collective content. `u_crra` masks `c ≤ 0` to `-Inf`. No new stage, and the
+utility closure declares no axes beyond `c`.
 
 ## Scope: fixed weight only
 
@@ -34,7 +34,7 @@ which is a clean felicity reshape of a single planner. The evolving-weight /
 limited-commitment version (Mazzocco 2007; Voena 2015; Alvarez–Jermann-style
 participation constraints) makes the Pareto weight a *state* that updates when
 participation constraints bind. That is not a felicity reshape of a single
-planner and is out of scope for this exercise.
+planner; [`mazzocco`](../mazzocco/) builds Mazzocco's (2007) version.
 
 ## Solve
 

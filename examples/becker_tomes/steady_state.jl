@@ -17,19 +17,17 @@ using Printf
 """
 Push a single dynasty starting at `(b, h)` (a point mass at the nearest grid cell)
 one generation forward through the SEATED policy, and return the mean child wealth
-and mean child human capital. Used to trace intergenerational persistence
-`E[(b',h') | (b,h)]`. Assumes the policy is already seated for `env` (call
-`backward!` at the converged `V` first).
+and mean child human capital, the block's moments paired on that push. Used to trace
+intergenerational persistence `E[(b',h') | (b,h)]`. Assumes the policy is already
+seated for `env` (call `backward!` at the converged `V` first).
 """
-function bt_next_generation(hh, b::Real, h::Real, bgrid, hgrid, sz)
+function bt_next_generation(hh, env, b::Real, h::Real, bgrid, hgrid, sz)
     ib = argmin(abs.(bgrid .- b)); ih = argmin(abs.(hgrid .- h))
     Λ  = zeros(sz); Λ[ib, ih, 1] = 1.0
-    Λ′ = forward!(hh, Λ)
-    m  = sum(Λ′)
-    cells = cell_array(end_layout(hh))
-    mean_b = sum(getproperty.(cells, :wealth) .* Λ′) / m
-    mean_h = sum(getproperty.(cells, :h)      .* Λ′) / m
-    return (; mean_b, mean_h)
+    forward!(hh, Λ)
+    compute_moments!(hh, Λ, env)
+    m = moments(hh)
+    return (; mean_b = m.mean_wealth / m.mass, mean_h = m.mean_h / m.mass)
 end
 
 """
@@ -42,7 +40,7 @@ function becker_tomes_steady_state(p = becker_tomes_params; verbosity = 1)
     hh   = becker_tomes_household(p)
     env  = (; r = p.r, w = p.w)
     res  = solve_steady_state_given_env!(hh, env)
-    m    = compute_moments(hh, res.Λ, env)
+    m    = res.moments
 
     bgrid = collect(Float64, axisvalues(GriddedContinuous(0.0, p.b_max, p.N_b; spacing = :log)))
     hgrid = collect(range(p.h_min, p.h_max; length = p.N_h))
@@ -53,9 +51,9 @@ function becker_tomes_steady_state(p = becker_tomes_params; verbosity = 1)
     backward!(hh, res.V, env)
     b_med = bgrid[cld(p.N_b, 2)]
     h_lo, h_md, h_hi = hgrid[cld(p.N_h, 4)], hgrid[cld(p.N_h, 2)], hgrid[3 * p.N_h ÷ 4]
-    nlo = bt_next_generation(hh, b_med, h_lo, bgrid, hgrid, sz)
-    nmd = bt_next_generation(hh, b_med, h_md, bgrid, hgrid, sz)
-    nhi = bt_next_generation(hh, b_med, h_hi, bgrid, hgrid, sz)
+    nlo = bt_next_generation(hh, env, b_med, h_lo, bgrid, hgrid, sz)
+    nmd = bt_next_generation(hh, env, b_med, h_md, bgrid, hgrid, sz)
+    nhi = bt_next_generation(hh, env, b_med, h_hi, bgrid, hgrid, sz)
     # Intergenerational HC elasticity from the low/high endpoints (log-log slope).
     ig_elasticity = (log(nhi.mean_h) - log(nlo.mean_h)) / (log(h_hi) - log(h_lo))
     persistence_ok = nlo.mean_h < nmd.mean_h < nhi.mean_h

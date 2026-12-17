@@ -1,39 +1,38 @@
 #################################################################
-# Becker marriage capital — finite-horizon backward + forward     #
+# Becker marriage capital — finite-horizon cohort, path solve     #
 #################################################################
 
 # Partial equilibrium (the value of match surplus `R` is exogenous), so there is no
-# market to clear. The "outer loop" is the within-match life-cycle solve itself: a
-# finite-horizon backward induction over the `CapitalInvestmentStage(:match_capital) ∘
-# MarkovStage(:married | match_capital)` household block, then a forward cohort
-# sweep. Both loops are DRIVER logic — the duration-specific investment efficiency
-# is threaded through `env` here, never inside a household stage. The inner per-age V
-# backward and Λ push come from the library's stage verbs (`backward!` / `forward!`).
-# See `model.jl` for the two-stage block.
+# market to clear. The finite-horizon within-match life cycle is the exported
+# `solve_transition_given_env_path!` run along the duration-indexed `env` path: one
+# backward sweep from the zero terminal continuation seats each duration's
+# match-investment policy `m ↦ m'(m)` at its env `(; R, a = efficiency_at_age(t))`,
+# then one forward sweep carries the newlywed cohort through the durations. The
+# duration-specific investment efficiency rides in `env`; the household block
+# itself (`model.jl`) is the two-stage composition of existing stages.
 #
-# Backward: from a zero terminal continuation, sweep durations N_age … 1, seating
-# each period's match-investment policy `m ↦ m'(m)` at its env
-# `(; R, a = efficiency_at_age(t))`. The separation `MarkovStage`'s backward weights
-# the married continuation by `stay(m)` (higher match capital ⇒ more future value,
-# the demand-for-match-capital margin), with the separated state absorbing at value 0.
-# Forward: a couple "born" married at `m0` (a point mass on the married slice) is
-# pushed duration 1 … N_age. Each period the separation `MarkovStage` moves a
-# `1−stay(m)` share of the married mass into the absorbing separated state, so the
-# married sub-mass traces the separation curve over the relationship. Total mass on
-# the `(match_capital, married)` grid is conserved (it accumulates in `separated`);
-# the married marginal is the surviving couples' match-capital distribution.
+# The separation `MarkovStage`'s backward weights the married continuation by
+# `stay(m)` (higher match capital ⇒ more future value, the demand-for-match-capital
+# margin), with the separated state absorbing at value 0. A couple "born" married
+# at `m0` (a point mass on the married slice) is pushed through: each period the
+# separation draw moves a `1−stay(m)` share of the married mass into the absorbing
+# separated state, so the married sub-mass traces the separation curve over the
+# relationship. Total mass on the `(match_capital, married)` grid is conserved (it
+# accumulates in `separated`); the married marginal is the surviving couples'
+# match-capital distribution.
 
 include("model.jl")
 
 using Printf
 
 """
-Solve the Becker marriage-capital within-match life cycle by finite-horizon
-backward induction + forward cohort simulation at the exogenous surplus value `R`.
-Returns the duration profiles of the married rate (`married_by_age`) and mean match
-capital among still-married couples (`mean_capital_by_age`), the cross-section panel
-`Λ_panel` (`N_m × 2 × N_age`, one slab per duration), the per-age value arrays
-`V_by_age`, and lifetime moments.
+Solve the Becker marriage-capital within-match life cycle with the exported
+transition-path solver at the exogenous surplus value `R`. The `env` path carries
+the duration-specific investment efficiency, and the block's `at_start` moments
+pair with the cohort entering each duration. Returns the duration profiles of the
+married rate (`married_by_age`) and mean match capital among still-married couples
+(`mean_capital_by_age`), the cross-section panel `Λ_panel` (`N_m × 2 × N_age`, one
+slab per duration), the per-age value arrays `V_by_age`, and lifetime moments.
 """
 function marriage_life_cycle(p = marriage_params; verbosity = 1)
     hh      = marriage_household(p)
@@ -43,32 +42,23 @@ function marriage_life_cycle(p = marriage_params; verbosity = 1)
 
     env_at(t) = (; R = p.R, a = efficiency_at_age(t, p))
 
-    # Backward induction: store each duration's continuation V (V_by_age[t] is the
-    # value at the START of duration t). Terminal continuation past the last is 0.
-    V_by_age = Vector{Array{Float64}}(undef, p.N_age)
-    V_next   = zeros(p.N_m, 2)
-    for t in p.N_age:-1:1
-        V_next       = copy(backward!(hh, V_next, env_at(t)))
-        V_by_age[t]  = V_next
-    end
-
-    # Forward cohort sweep: a unit point mass "born" MARRIED at the grid point
-    # nearest m0, pushed through each period's seated policy + separation draw.
-    # Re-seating the duration-t kernel via a cheap re-backward at env_at(t)
-    # guarantees the right policy.
+    # Newlywed cohort and terminal continuation: a unit point mass "born" MARRIED at
+    # the grid point nearest m0, and V = 0 past the last duration (no bequest).
     i0 = argmin(abs.(m_grid .- p.m0))
-    Λ  = zeros(p.N_m, 2); Λ[i0, 1] = 1.0                    # newlywed: married (col 1), capital ≈ m0
-    Λ_panel = zeros(p.N_m, 2, p.N_age)
-    for t in 1:p.N_age
-        Λ_panel[:, :, t] = Λ                                # duration-t marginal (start of duration t)
-        backward!(hh, t < p.N_age ? V_by_age[t + 1] : zeros(p.N_m, 2), env_at(t))
-        Λ = copy(forward!(hh, Λ))                           # invest m↦m'(m), then draw separation
-    end
+    Λ_0 = zeros(p.N_m, 2); Λ_0[i0, 1] = 1.0                 # married (col 1), capital ≈ m0
+    V_T = zeros(p.N_m, 2)
 
-    married_mass        = vec(sum(Λ_panel[:, 1, :]; dims = 1))                # mass married by duration
+    # The exported solver: seat V backward down the durations, push Λ forward #
+    #-----------------------------------------------------------------------#
+    res = solve_transition_given_env_path!(hh, [env_at(t) for t in 1:p.N_age]; Λ_0, V_T)
+
+    V_by_age    = res.V_path[1:p.N_age]                     # value at the START of each duration
+    Λ_panel     = cat(res.Λ_path[1:p.N_age]...; dims = 3)   # duration-t marginal (start of duration t)
+    married_mass = [m.married_rate       for m in res.moments_path]   # ∫ 1{married} dΛ by duration
+    capital_mass = [m.mean_match_capital for m in res.moments_path]   # ∫ m·1{married} dΛ by duration
+
     married_by_age      = married_mass                                       # cohort starts at mass 1
-    capital_mass_married= vec(sum(m_grid .* Λ_panel[:, 1, :]; dims = 1))      # ∫ m dΛ over married
-    mean_capital_by_age = capital_mass_married ./ max.(married_mass, eps())   # per-couple among married
+    mean_capital_by_age = capital_mass ./ max.(married_mass, eps())          # per-couple among married
     expected_duration   = sum(married_mass)                                  # Σ_t survival = expected relationship length
 
     if verbosity > 0

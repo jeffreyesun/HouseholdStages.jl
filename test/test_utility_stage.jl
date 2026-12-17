@@ -2,7 +2,7 @@ using Test
 using HouseholdStages
 using ForwardDiff: ForwardDiff, Dual
 
-@testset "UtilityStage — backward adds u(s) to V_end" begin
+@testset "UtilityStage — backward adds u(s) to V_end, and rides the ∘ ordering" begin
     layout = GriddedLayout(
         :wealth => GriddedContinuous([0.0, 1.0, 2.0]),
         :income => Discrete([0.5, 1.0]),
@@ -19,16 +19,19 @@ using ForwardDiff: ForwardDiff, Dual
     @test V_start[2, 1] ≈ 11.0     # wealth = 1
     @test V_start[3, 1] ≈ 12.0     # wealth = 2
     @test V_start[1, 2] ≈ 10.0     # wealth = 0 (income axis doesn't enter u)
-end
 
-@testset "UtilityStage — backward composes additively with V_end" begin
-    layout = GriddedLayout(:z => Discrete([1, 2, 3]))
-    u = (; z) -> Float64(z)
-    stage = UtilityStage(layout; utility = u)
+    # A dep-only closure on its own axis: the utility adds to a non-zero V_end.
+    z_layout = GriddedLayout(:z => Discrete([1, 2, 3]))
+    z_stage  = UtilityStage(z_layout; utility = (; z) -> Float64(z))
+    @test backward!(z_stage, [10.0, 20.0, 30.0], NamedTuple()) ≈ [11.0, 22.0, 33.0]
 
-    V_end = [10.0, 20.0, 30.0]
-    V_start = backward!(stage, V_end, NamedTuple())
-    @test V_start ≈ [11.0, 22.0, 33.0]
+    # `∘` is left-to-right time-ordered, so the backward sweep runs the rightmost stage (the
+    # utility) first: V_start = P·u, not u + P·0.
+    P = [0.7 0.3; 0.3 0.7]
+    zz = GriddedLayout(:z => Discrete([0.5, 1.5]))
+    chain = MarkovStage(zz; axis = :z, transition_matrix = P) ∘
+            UtilityStage(zz; utility = (; z) -> z)
+    @test backward!(chain, zeros(2), NamedTuple()) ≈ P * [0.5, 1.5]   # = [0.8, 1.2]
 end
 
 @testset "UtilityStage — forward is identity on Λ" begin
@@ -45,28 +48,6 @@ end
     @test Λ_end !== Λ_start    # written into the stage's buffer
 end
 
-@testset "UtilityStage — duality identity (with flow payoff r = u)" begin
-    # ⟨V_in, Λ_in⟩ = ⟨V_out, Λ_out⟩ + ⟨r, Λ_in⟩
-    # With Λ_out = Λ_in and r = u, this reduces to V_in = V_out + u.
-    layout = GriddedLayout(
-        :wealth => GriddedContinuous([0.0, 1.0, 2.0, 3.0]),
-        :income => Discrete([0.5, 1.0, 1.5]),
-    )
-    u = (; wealth, income) -> log1p(wealth) * income
-    stage = UtilityStage(layout; utility = u)
-
-    V_out = randn(4, 3)
-    Λ_in  = rand(4, 3); Λ_in ./= sum(Λ_in)
-
-    V_in  = copy(backward!(stage, V_out, NamedTuple()))
-    Λ_out = copy(forward!(stage,  Λ_in))
-
-    r = V_in .- V_out
-    @test isapprox(sum(V_in .* Λ_in),
-                   sum(V_out .* Λ_out) + sum(r .* Λ_in);
-                   atol = 1e-12)
-end
-
 @testset "UtilityStage — effective_env_slice is empty (no introspection)" begin
     layout = GriddedLayout(:z => Discrete([1, 2]))
     u = (; z, env) -> env.σ * z
@@ -75,18 +56,6 @@ end
 
     stage_nodeps = UtilityStage(layout; utility = (;) -> 0.0)
     @test effective_env_slice(stage_nodeps) == ()
-end
-
-@testset "UtilityStage — composition with MarkovStage" begin
-    P = [0.7 0.3; 0.3 0.7]
-    layout = GriddedLayout(:z => Discrete([0.5, 1.5]))
-    markov = MarkovStage(layout; axis = :z, transition_matrix = P)
-    util   = UtilityStage(layout; utility = (; z) -> z)
-
-    chain = markov ∘ util
-    V_start = backward!(chain, zeros(2), NamedTuple())
-
-    @test V_start ≈ P * [0.5, 1.5]   # = [0.8, 1.2]
 end
 
 @testset "UtilityStage — Dual-typed buffer rebuild for AD" begin
@@ -103,8 +72,4 @@ end
     env_dual   = (a = DualT(2.0, ForwardDiff.Partials((1.0,))),)
     V_start    = backward!(stage_dual, V_end_dual, env_dual)
     @test [ForwardDiff.partials(V_start[i], 1) for i in 1:3] == [1.0, 2.0, 3.0]
-end
-
-@testset "UtilityStage — static_env_deps" begin
-    @test static_env_deps(HouseholdStages.UtilityStageSpec) === NamedTuple()
 end

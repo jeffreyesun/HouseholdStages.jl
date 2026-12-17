@@ -7,7 +7,7 @@ using LinearAlgebra: I
 # values back; `forward!` = K pushes population forward; the bare pairing balances
 # whenever the two are an adjoint pair (every transition here except discount).
 const HS = HouseholdStages
-using .HouseholdStages: BackwardScale, axis_position, forward!, backward!,
+using .HouseholdStages: axis_position, forward!, backward!,
                         DenseKernel, MatrixField, kernel_scratch, InterpKernel
 
 pairing(a, b) = sum(a .* b)
@@ -20,7 +20,7 @@ function dense_kernel(Kc, layout, axis; dep = ())
     dep_sizes = size(Kc)[3:end]
     array     = Array{eltype(Kc)}(undef, n_out, n_in, dep_sizes...)
     array    .= Kc
-    field     = MatrixField(array, axis, axis_position(layout, axis),
+    field     = MatrixField(array, axis_position(layout, axis),
                             Tuple(axis_position(layout, a) for a in dep))
     kernel    = DenseKernel(field)
     return (kernel = kernel, scratch = kernel_scratch(kernel, layout, layout, eltype(Kc)))
@@ -39,8 +39,8 @@ end
 
 @testset "Identity transition (UniformScaling) — copy both ways, duality holds" begin
     V_out = randn(3, 4); Λ_in = rand(3, 4); Λ_in ./= sum(Λ_in)
-    V_in  = backward!(similar(V_out), I, V_out)
-    Λ_out = forward!(similar(Λ_in), I, Λ_in)
+    V_in  = backward!(similar(V_out), I, V_out; scratch = (;))
+    Λ_out = forward!(similar(Λ_in), I, Λ_in; scratch = (;))
     @test V_in == V_out
     @test Λ_out == Λ_in
     @test isapprox(pairing(V_in, Λ_in), pairing(V_out, Λ_out); atol = 1e-12)
@@ -133,14 +133,14 @@ end
     @test isapprox(vec(Λ_out), vec(sum(Λ_in; dims = 2)); atol = 1e-12)
 end
 
-@testset "BackwardScale (discount) — asymmetric, not an adjoint pair" begin
+@testset "PointwiseScale (discount) — asymmetric, not an adjoint pair" begin
     β  = 0.96
-    tr = BackwardScale(β)
+    tr = HouseholdStages.PointwiseScale((; data = β), (; data = 1))
     V_out = randn(3, 2); Λ_in = rand(3, 2)
     # forward! = copy (the *undiscounted* population is pushed forward).
-    @test forward!(similar(Λ_in), tr, Λ_in) == Λ_in
+    @test forward!(similar(Λ_in), tr, Λ_in; scratch = (;)) == Λ_in
     # backward! = β · V (values are discounted).
-    @test isapprox(backward!(similar(V_out), tr, V_out), β .* V_out; atol = 1e-14)
+    @test isapprox(backward!(similar(V_out), tr, V_out; scratch = (;)), β .* V_out; atol = 1e-14)
 end
 
 @testset "Dense kernel op is type-stable (@inferred)" begin
@@ -156,9 +156,22 @@ end
     @test (@inferred dfwd(similar(V_out), d, V_out)) isa AbstractArray{Float64, 2}
 end
 
-@testset "Generic stratified_apply! reference path == DenseKernel batched fast path" begin
-    # The generic field driver (the fallback for non-contiguous backings) must reproduce the
-    # batched-mul fast path bit-for-bit. Exercise an axis-middle, dep-varying case (gather path).
+# The same kernel over a backing that is no `DenseArray` — a view of the compact array, as
+# `bench/stratified/cases.jl` builds it — which is what selects the reference `run_op!` method.
+function viewed(d)
+    A     = parent(d.kernel)
+    field = MatrixField(view(A, axes(A)...), operative_dim(d.kernel), HS.dep_dims(d.kernel.field))
+    return (kernel = DenseKernel(field), scratch = d.scratch)
+end
+
+# The `run_op!` method an apply of `Op` over `d`'s field selects for payloads shaped like `src`.
+which_op(Op, d, src) =
+    Base.which(HS.run_op!, Tuple{Op{typeof(d.scratch)}, typeof(src), typeof(src),
+                                 typeof(d.kernel.field)})
+
+@testset "Dense apply — reference run_op! method == batched method, axis-middle with deps" begin
+    # The reference method (a `mul!` per stratum) must reproduce the batched method bit-for-bit.
+    # Exercise an axis-middle, dep-varying case (gather path).
     layout = GriddedLayout(
         :n => Discrete([1.0, 2.0, 3.0]),         # nondep, leading
         :wealth => GriddedContinuous([0.0, 1.0, 2.0]),  # operative (middle)
@@ -167,21 +180,21 @@ end
     Ks = stack([[0.5 0.1 0.0; 0.3 0.6 0.2; 0.2 0.3 0.8],
                 [0.7 0.2 0.1; 0.2 0.5 0.3; 0.1 0.3 0.6]])     # (3,3,2)
     d   = dense_kernel(Ks, layout, :wealth; dep = (:age,))
+    r   = viewed(d)
     src = randn(3, 3, 2)
-    mulop(out, mat, vec) = (out .= mat * vec)
-    # forward! (K·, covariant) and backward! (Kᵀ·, contravariant).
-    @test HS.stratified_apply!(similar(src), mulop, d.kernel.field, src; mode = :covariant) ≈
-          dfwd(similar(src), d, src) atol = 1e-12
-    @test HS.stratified_apply!(similar(src), mulop, d.kernel.field, src; mode = :contravariant) ≈
-          dbwd(similar(src), d, src) atol = 1e-12
+    # forward! (K·, DenseApplyOp) and backward! (Kᵀ·, DenseAdjointOp).
+    @test dfwd(similar(src), r, src) ≈ dfwd(similar(src), d, src) atol = 1e-12
+    @test dbwd(similar(src), r, src) ≈ dbwd(similar(src), d, src) atol = 1e-12
+    # The two backings are two different methods, not one path with a branch in it.
+    @test which_op(HS.DenseApplyOp, r, src)   != which_op(HS.DenseApplyOp, d, src)
+    @test which_op(HS.DenseAdjointOp, r, src) != which_op(HS.DenseAdjointOp, d, src)
 end
 
-@testset "Generic stratified_apply! reference path == DenseKernel single-fiber fast path" begin
-    # A dep-free field is one fiber, so the fast path multiplies plain matrices rather than a
+@testset "Dense apply — reference run_op! method == batched method, single fiber" begin
+    # A dep-free field is one fiber, so the batched method multiplies plain matrices rather than a
     # batch. Every fiber shape the dense kernel treats as first-class — square, rectangular, a row
     # (forget) and a column (introduce) — in both geometries: operative axis leading (reshape, no
     # gather) and trailing (gather), and both verbs.
-    mulop(out, mat, vec) = (out .= mat * vec)
     fibers = ([0.5 0.1 0.4; 0.3 0.6 0.1; 0.2 0.3 0.5],   # 3×3, square
               [0.5 0.1 0.4; 0.3 0.6 0.1],                # 2×3, rectangular
               [0.5 0.1 0.4],                             # 1×3, row: forgets the axis
@@ -194,24 +207,26 @@ end
         layout = leading ? GriddedLayout(:wealth => grid, :n => other) :
                            GriddedLayout(:n => other, :wealth => grid)
         d      = dense_kernel(K, layout, :wealth)
+        r      = viewed(d)
         shape(n) = leading ? (n, 2) : (2, n)
-        for (mode, apply!, n_src, n_dst) in ((:covariant, dfwd, n_in, n_out),
-                                             (:contravariant, dbwd, n_out, n_in))
+        for (apply!, n_src, n_dst) in ((dfwd, n_in, n_out), (dbwd, n_out, n_in))
             src = randn(shape(n_src)...)
-            @test HS.stratified_apply!(zeros(shape(n_dst)...), mulop, d.kernel.field, src; mode) ≈
+            @test apply!(zeros(shape(n_dst)...), r, src) ≈
                   apply!(zeros(shape(n_dst)...), d, src) atol = 1e-12
         end
+        @test which_op(HS.DenseApplyOp, r, zeros(shape(n_in)...)) !=
+              which_op(HS.DenseApplyOp, d, zeros(shape(n_in)...))
     end
 
-    # A dep axis of *size* 1 is still one fiber, so it takes the same fast path with a 3-D fiber
-    # array to flatten rather than the 2-D one a dep-free field supplies.
+    # A dep axis of *size* 1 is still one fiber, so it takes the same batched method with a 3-D
+    # fiber array to flatten rather than the 2-D one a dep-free field supplies.
     layout = GriddedLayout(:wealth => GriddedContinuous([0.0, 1.0, 2.0]), :age => Discrete([1.0]))
     Ks = reshape([0.5 0.1 0.4; 0.3 0.6 0.1; 0.2 0.3 0.5], 3, 3, 1)
     d  = dense_kernel(Ks, layout, :wealth; dep = (:age,))
-    for (mode, apply!) in ((:covariant, dfwd), (:contravariant, dbwd))
+    r  = viewed(d)
+    for apply! in (dfwd, dbwd)
         src = randn(3, 1)
-        @test HS.stratified_apply!(zeros(3, 1), mulop, d.kernel.field, src; mode) ≈
-              apply!(zeros(3, 1), d, src) atol = 1e-12
+        @test apply!(zeros(3, 1), r, src) ≈ apply!(zeros(3, 1), d, src) atol = 1e-12
     end
 end
 

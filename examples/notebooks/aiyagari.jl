@@ -46,14 +46,14 @@ function aiyagari_household(p::AiyagariParams)
         :income => Discrete(p.y_grid),
     )
 
-    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y)
+    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y')
     receipt = IncomeStage(layout)               # (1+r)·wealth + w·income, the standard receipt
     savings = ConsumptionSavingsStage(layout;   # defaults: (; axis = :wealth)
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)),
+        utility = (; c) -> u_crra(c, Val(p.σ)),
     )
-    return define_moments!(shock ∘ receipt ∘ savings;
-        K_supplied = at_end(integrand = :wealth, reduce = sum),
+    return moments_at_end(shock ∘ receipt ∘ savings;
+        K_supplied = :wealth,
     )
 end
 
@@ -88,14 +88,14 @@ dims = layout_size(start_layout(hh))
 # Fix a trial K, compute Cobb-Douglas (r, w), iterate V backward to its
 # fixed point and Λ forward to stationarity via the bundled
 # `solve_steady_state_given_env!` helper, then read off K_supplied via
-# `compute_moments(hh, Λ, env)`. With no warm-start, V_init defaults
+# `res.moments`. With no warm-start, V_init defaults
 # to zeros and Λ_init to the uniform distribution.
 
 K_trial   = 5.0
 env_trial = (; K = K_trial, aiyagari_prices(K_trial, p)...)
 res_trial   = solve_steady_state_given_env!(hh, env_trial)
 V, Λ        = res_trial.V, res_trial.Λ
-moms_trial  = compute_moments(hh, Λ, env_trial)
+moms_trial  = res_trial.moments
 
 @printf "K_trial = %.4f → K_supplied = %.4f (residual = %+.4f)\n" K_trial moms_trial.K_supplied (moms_trial.K_supplied - K_trial)
 @printf "  VFI: %d iters; Λ: %d iters; r = %.4f, w = %.4f\n" res_trial.history.vfi_iters res_trial.history.lambda_iters env_trial.r env_trial.w
@@ -124,7 +124,7 @@ println("Solving Aiyagari steady state…")
         res = solve_steady_state_given_env!(hh, env; V_init = V, Λ_init = Λ)
         global V, Λ = res.V, res.Λ
 
-        K_supplied = compute_moments(hh, Λ, env).K_supplied
+        K_supplied = res.moments.K_supplied
         global K_err = abs(K_supplied - K) / K
         push!(residual_history, K_err)
         global iters += 1

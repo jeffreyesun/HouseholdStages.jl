@@ -1,20 +1,15 @@
 """
 Default choice (Eaton–Gersovitz; Chatterjee–Corbae–Nakajima–Ríos-Rull) — an [`ArgmaxStage`](@ref)
-over a status `axis` scoring `−default_penalty` (a number
-or a `(; env)` closure) at `default_index` and `0` elsewhere, with moves gated by
-`avail(before, after)` on status indices.
+over a status `axis` scoring `−default_penalty` (a number or a `(; env)` closure) at `default_index`
+and `0` elsewhere, with moves gated by `avail(; before, after)` on the axis levels.
 """
 function DefaultStage(layout::GriddedLayout; axis::Symbol=:status,
                       default_index::Int=2, default_penalty=0.0,
-                      avail=(before, after) -> true)
-    grid   = axis_grid(layout, axis)
-    dflt   = grid[default_index]
-    idx(v) = findfirst(==(v), grid)
-    payoff = if default_penalty isa Function && _reads_env_declared(default_penalty)
-        (before, after; env) -> avail(idx(before), idx(after)) ? (after == dflt ? -default_penalty(; env) : 0.0) : -Inf
-    else
-        pen = default_penalty isa Function ? default_penalty() : default_penalty
-        (before, after) -> avail(idx(before), idx(after)) ? (after == dflt ? -pen : 0.0) : -Inf
-    end
-    return ArgmaxStage(layout; axis = axis, reward = to_matrix_source(payoff, layout, layout, axis))
+                      avail = (; before, after) -> true)
+    dflt = axis_grid(layout, axis)[default_index]
+    pen  = Source{:scalar}(default_penalty)
+    # The pairwise reward: `-penalty` on a move into default, `0` on any other allowed move.
+    payoff = nt -> avail(before = nt.before, after = nt.after) ?
+                   (nt.after == dflt ? -evaluate(pen, (;), get(nt, :env, nothing)) : 0.0) : -Inf
+    return ArgmaxStage(layout; axis = axis, reward = RuntimePayload(payoff, (:before, :after), reads_env(pen)))
 end

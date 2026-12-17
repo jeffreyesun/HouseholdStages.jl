@@ -136,7 +136,7 @@ function discrete_ri_household(p = discrete_ri_params)
     # V-additive destination payoffs, so they ride in through the UtilityStage.
     choice = LogitUtilityStage(layout;
         axis        = :occupation,
-        cost_matrix = C,
+        cost_matrix = C',
         ε           = FromEnv(:λ),       # the Shannon cost λ IS the logit temperature; track env.λ
         utility     = (; occupation, income, env) -> (a = occ_index[occupation];
                                       env.λ * log(env.q[a]) +
@@ -149,26 +149,36 @@ function discrete_ri_household(p = discrete_ri_params)
     # occupation-indexed matrices handed to an existing MarkovStage — data.
     income_draw = MarkovStage(layout;
         axis = :income,
-        transition_matrix = (; occupation) -> p.P_by_occ[occ_index[occupation]])
+        transition_matrix = (; occupation) -> (p.P_by_occ[occ_index[occupation]])')
 
     hh = choice ∘ discount ∘ income_draw
-    return define_moments!(hh;
-        mean_income     = at_end(integrand = :income, reduce = sum),
-        career_share    = at_end(integrand = (; occupation) -> occupation === :career    ? 1.0 : 0.0, reduce = sum),
-        safe_share      = at_end(integrand = (; occupation) -> occupation === :safe       ? 1.0 : 0.0, reduce = sum),
-        persistent_share= at_end(integrand = (; occupation) -> occupation === :persistent ? 1.0 : 0.0, reduce = sum),
-    )
+    return moments_at_end(hh;
+        mean_income     = :income,
+        career_share    = (; occupation) -> occupation === :career    ? 1.0 : 0.0,
+        safe_share      = (; occupation) -> occupation === :safe       ? 1.0 : 0.0,
+        persistent_share= (; occupation) -> occupation === :persistent ? 1.0 : 0.0)
 end
 
 
-# RI choice probabilities (read off the seated logit kernel) #
-#------------------------------------------------------------#
+# RI choice probabilities (read off the seated choice forward map) #
+#------------------------------------------------------------------#
 
 """
-The per-state occupation choice probabilities `P(a′ | income, a)` after a solve. The household
-chain flattens `LogitUtilityStage ∘ Discount ∘ IncomeDraw` to leaf stages
-`[LogitChoice, Utility, Discount, Markov]`, so the logit is `stages[1]`; its seated policy is the
-`(income, occupation)` layout with the destination occupation appended, i.e. an
-`(income, origin-occ, dest-occ)` array.
+The per-state occupation choice probabilities `P(a′ | income, a)`, read by pushing a unit point
+mass at each `(income, origin-occ)` cell through the solved block's own forward map. The income
+draw that closes the chain leaves the occupation untouched, so the occupation marginal of the
+block's image of a cell is the mass that cell's choice hands each destination occupation.
+Returns an `(income, origin-occ, dest-occ)` array.
 """
-ri_choice_probs(hh) = choice_probabilities(hh.buffer.stages[1])
+function ri_choice_probs(hh)
+    n_income, n_occ = layout_size(start_layout(hh))
+    unit = zeros(eltype(hh), n_income, n_occ)
+    prob = similar(unit, n_income, n_occ, n_occ)
+    for a in 1:n_occ, i in 1:n_income
+        fill!(unit, 0)
+        unit[i, a] = 1
+        split = forward!(hh, unit)
+        prob[i, a, :] .= vec(sum(split; dims = 1))
+    end
+    return prob
+end

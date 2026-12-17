@@ -104,21 +104,19 @@ Build the moment-attached decentralized limited-commitment block
 `IncomeShock ∘ IncomeReceipt ∘ ConsumptionSavingsStage ∘ SolvencyFloor`. The
 `SolvencyFloor` `UtilityStage` penalises chosen wealth below the per-income-state
 bound `env.solvency_bound(income)`, placed after the savings choice so it
-constrains the policy. Attaches `A_mean` and per-income mean assets (to read the
-state-dependent debt capacity off the stationary distribution).
+constrains the policy. Attaches `A_mean` and, for the lowest and highest income
+states, assets held there and the state's mass, whose ratio is mean assets given
+income (to read the state-dependent debt capacity off the stationary distribution).
 """
 function limited_commitment_household(p = limited_commitment_params)
     grid   = limited_commitment_asset_grid(p)
     layout = GriddedLayout(:wealth => grid, :income => Discrete(p.y_grid))
 
-    shock     = MarkovStage(layout; axis = :income, transition_matrix = p.P_y)
-    receipt   = IncomeStage(layout;
-        wealth_post = (; wealth, income, env) -> (1 + env.r) * wealth + env.w * income,
-        axis        = :wealth,
-    )
+    shock     = MarkovStage(layout; axis = :income, transition_matrix = p.P_y')
+    receipt   = IncomeStage(layout)
     savings   = ConsumptionSavingsStage(layout;
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)),
+        utility = (; c) -> u_crra(c, Val(p.σ)),
         axis    = :wealth,
     )
     solvency  = UtilityStage(layout;
@@ -126,10 +124,12 @@ function limited_commitment_household(p = limited_commitment_params)
     )
 
     hh = shock ∘ receipt ∘ savings ∘ solvency
-    return define_moments!(hh;
-        A_mean   = at_end(integrand = :wealth, reduce = sum),
-        A_lowy   = at_end(integrand = (; wealth, income) -> income == minimum(p.y_grid) ? wealth : 0.0, reduce = sum),
-        A_highy  = at_end(integrand = (; wealth, income) -> income == maximum(p.y_grid) ? wealth : 0.0, reduce = sum),
+    return moments_at_end(hh;
+        A_mean   = :wealth,
+        A_lowy   = (; wealth, income) -> income == minimum(p.y_grid) ? wealth : 0.0,
+        A_highy  = (; wealth, income) -> income == maximum(p.y_grid) ? wealth : 0.0,
+        M_lowy   = (; income) -> income == minimum(p.y_grid) ? 1.0 : 0.0,
+        M_highy  = (; income) -> income == maximum(p.y_grid) ? 1.0 : 0.0,
     )
 end
 

@@ -20,41 +20,35 @@ include("model.jl")
 using Printf
 
 """
-Wealth-distribution summary from the stationary `Λ` and the block's cell
-array: total mass, mean wealth, the coefficient of variation of wealth (a
-dispersion measure), the top-10% wealth share (a fat-tail measure), and mean
-wealth conditional on each return type. `Λ` has dims `(wealth, income, rtype)`
-in layout order.
+Wealth-distribution summary of a solved block: total mass, mean wealth, the
+coefficient of variation of wealth (a dispersion measure), the top-10% wealth
+share (a fat-tail measure), and mean wealth conditional on each return type.
+The mean, its square, and the marginals by wealth and by type are the block's
+moments; `Λ` enters only the printed mass check.
 """
-function wealth_distribution(hh, Λ)
-    cells  = cell_array(end_layout(hh))                 # (N_w, N_income, N_rtype)
-    w_vals = getfield.(cells, :wealth)
+function wealth_distribution(hh, Λ, m)
+    w_grid = axis_grid(end_layout(hh), :wealth)
 
     mass   = sum(Λ)
-    mean_w = sum(w_vals .* Λ) / mass
-    mean_w2 = sum(w_vals .^ 2 .* Λ) / mass
-    cv     = sqrt(max(mean_w2 - mean_w^2, 0.0)) / mean_w
+    mean_w = m.mean_wealth
+    cv     = sqrt(max(m.mean_wealth2 - mean_w^2, 0.0)) / mean_w
 
-    # Top-10% wealth share: order cells by wealth descending, accumulate mass
-    # to the top decile, sum the wealth they hold over total wealth.
-    wv   = vec(w_vals)
-    lv   = vec(Λ) ./ mass
-    ord  = sortperm(wv; rev = true)
-    cum  = 0.0
+    # Top-10% wealth share: order the wealth grid descending, accumulate mass
+    # to the top decile, sum the wealth those cells hold over total wealth.
+    lv   = m.wealth_marg ./ sum(m.wealth_marg)
     held = 0.0
-    for i in ord
+    cum  = 0.0
+    for i in sortperm(w_grid; rev = true)
         lv[i] <= 0 && continue                             # skip empty (often top) grid cells
         take = min(lv[i], 0.10 - cum)
-        held += take * wv[i]
+        held += take * w_grid[i]
         cum  += take
         cum >= 0.10 - 1e-12 && break
     end
     top10_share = held / mean_w
 
-    # Mean wealth conditional on each return type (rtype is the last axis).
-    n_rtype     = size(Λ, 3)
-    mean_w_by_t = [sum(@view(w_vals[:, :, t]) .* @view(Λ[:, :, t])) /
-                   max(sum(@view Λ[:, :, t]), eps()) for t in 1:n_rtype]
+    # Mean wealth conditional on each return type.
+    mean_w_by_t = m.wealth_by_type ./ max.(m.mass_by_type, eps())
 
     return (; mass, mean_w, cv, top10_share, mean_w_by_t)
 end
@@ -68,8 +62,8 @@ function fagereng_solve(p = fagereng_params; R_by_type = p.R_hetero, verbosity =
     hh  = fagereng_household(p)
     env = fagereng_env(p; R_by_type)
     res = solve_steady_state_given_env!(hh, env)
-    m   = compute_moments(hh, res.Λ, env)
-    d   = wealth_distribution(hh, res.Λ)
+    m   = res.moments
+    d   = wealth_distribution(hh, res.Λ, m)
     if verbosity > 0
         @printf "  mass(Λ) = %.6f, mean wealth = %.4f, VFI %d / Λ %d\n" d.mass m.mean_w res.history.vfi_iters res.history.lambda_iters
     end

@@ -91,12 +91,12 @@ function default_household(p = default_params)
         :status => Discrete([1, 2]),   # 1 = good standing, 2 = excluded / in default
     )
 
-    shock = MarkovStage(layout; axis = :income, transition_matrix = p.P_y)
+    shock = MarkovStage(layout; axis = :income, transition_matrix = p.P_y')
 
     # DefaultChoice. The flat −χ is only the per-period flow cost of exclusion; the heavier
     # punishment (the income haircut, the discharged debt, the multi-period spell) is carried by
     # the following branches and the readmission stage.
-    excl_gate(before, after) = before == 1 ? true : after == 2
+    excl_gate(; before, after) = before == 1 ? true : after == 2
     default = DefaultStage(layout; default_penalty = p.χ, avail = excl_gate) # defaults: (; axis = :status, default_index = 2)
 
     # DebtReset: defaulting discharges the debt.
@@ -112,19 +112,18 @@ function default_household(p = default_params)
 
     savings = ConsumptionSavingsStage(layout;
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)),
-        axis    = :wealth) # defaults: (; utility_axes = nothing, skip_monotonicity_check = false)
+        utility = (; c) -> u_crra(c, Val(p.σ)),
+        axis    = :wealth) # defaults: (; skip_monotonicity_check = false)
 
     # Readmission: an excluded agent regains good standing next period w.p. ψ — the geometric
     # exclusion spell that is the persistent cost of default. `T[from, to]` is row-stochastic.
     readmit = MarkovStage(layout; axis = :status,
-        transition_matrix = [1.0 0.0; p.ψ (1 - p.ψ)])
+        transition_matrix = [1.0 0.0; p.ψ (1 - p.ψ)]')
 
     hh = shock ∘ default ∘ reset ∘ receipt ∘ savings ∘ readmit
-    return define_moments!(hh;
-        mean_assets   = at_end(integrand = :wealth, reduce = sum),
-        excluded_rate = at_end(integrand = (; status) -> status == 2 ? 1.0 : 0.0, reduce = sum),
-    )
+    return moments_at_end(hh;
+        mean_assets   = :wealth,
+        excluded_rate = (; status) -> status == 2 ? 1.0 : 0.0)
 end
 
 

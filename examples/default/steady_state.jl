@@ -21,7 +21,7 @@ function default_steady_state(p = default_params; verbosity = 1)
     hh  = default_household(p)
     env = default_env(p)
     res = solve_steady_state_given_env!(hh, env)
-    m   = compute_moments(hh, res.Λ, env)
+    m   = res.moments
 
     if verbosity > 0
         @printf "Default steady state (β = %.2f, σ = %.1f, haircut λ = %.2f, readmit ψ = %.2f)\n" p.β p.σ p.λ p.ψ

@@ -14,9 +14,9 @@ using Printf, Statistics
 
 """
 Solve the promotion-ladder household at the exogenous env and report the rung
-distribution, mean wealth, and the seated promotion policy `θ*(rung)`. The latter is read
-from the `MixingStage` leaf (`hh.buffer.stages[1]`) and averaged over wealth per rung —
-it should be interior in (0,1) and decreasing in rung.
+distribution, mean wealth, and the promotion policy `θ*(rung)`. The latter is read
+as the block's `θstar` policy on the `MixingStage` leaf and averaged over wealth per
+rung — it should be interior in (0,1) and decreasing in rung.
 """
 function promotion_steady_state(p = promotion_params; env = promotion_env(p), verbosity = 1)
     hh  = promotion_household(p)
@@ -26,9 +26,9 @@ function promotion_steady_state(p = promotion_params; env = promotion_env(p), ve
     n_rung   = length(p.wage_grid)
     rung_pmf = [getfield(m, Symbol("rung_$k")) for k in 1:n_rung]   # mass on each rung
 
-    # Seated promotion intensity θ*(wealth, rung) from the MixingStage leaf; average over
-    # the wealth dimension (dim 1) to get θ*(rung).
-    θ        = HouseholdStages.policy(hh.buffer.stages[1])          # shape (N_w, n_rung)
+    # Seated promotion intensity θ*(wealth, rung) tabulated on the start layout of the
+    # MixingStage leaf; average over the wealth dimension (dim 1) to get θ*(rung).
+    θ        = res.policies.θstar   # shape (N_w, n_rung)
     θ_byrung = vec(mean(θ; dims = 1))
 
     if verbosity > 0

@@ -54,14 +54,14 @@ function ks_household(p::KSParams)
         :income => Discrete(p.y_grid),
     )
 
-    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y)
+    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y')
     receipt = IncomeStage(layout)               # (1+r)·wealth + w·income, the standard receipt
     savings = ConsumptionSavingsStage(layout;   # defaults: (; axis = :wealth)
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.γ)),
+        utility = (; c) -> u_crra(c, Val(p.γ)),
     )
-    return define_moments!(shock ∘ receipt ∘ savings;
-        K_supplied = at_end(integrand = :wealth, reduce = sum),
+    return moments_at_end(shock ∘ receipt ∘ savings;
+        K_supplied = :wealth,
     )
 end
 
@@ -100,7 +100,7 @@ K_trial   = 13.6
 env_trial = (; K = K_trial, A = 1.0, ks_prices(K_trial, 1.0, p)...)
 res_trial  = solve_steady_state_given_env!(hh, env_trial)
 V, Λ       = res_trial.V, res_trial.Λ
-moms_trial = compute_moments(hh, Λ, env_trial)
+moms_trial = res_trial.moments
 
 @printf "K_trial = %.4f → K_supplied = %.4f (residual = %+.4f)\n" K_trial moms_trial.K_supplied (moms_trial.K_supplied - K_trial)
 @printf "  VFI: %d iters; Λ: %d iters; r = %.4f, w = %.4f, β(1+r) = %.5f\n" res_trial.history.vfi_iters res_trial.history.lambda_iters env_trial.r env_trial.w p.β * (1 + env_trial.r)
@@ -124,7 +124,7 @@ println("Solving Krusell-Smith deterministic steady state…")
         res = solve_steady_state_given_env!(hh, env; V_init = V, Λ_init = Λ)
         global V, Λ = res.V, res.Λ
 
-        K_supplied = compute_moments(hh, Λ, env).K_supplied
+        K_supplied = res.moments.K_supplied
         global K_err = abs(K_supplied - K) / K
         push!(residual_history, K_err)
         global iters += 1

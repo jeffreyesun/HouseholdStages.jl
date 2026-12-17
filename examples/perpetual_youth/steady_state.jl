@@ -22,7 +22,7 @@ function perpetual_youth_steady_state(p = perpetual_youth_params;
     hh  = perpetual_youth_household(p)
     env = (; r, w)
     res = solve_steady_state_given_env!(hh, env)
-    m   = compute_moments(hh, res.Λ, env)
+    m   = res.moments
     mean_wealth = m.A_total / m.pop
     return (; hh, env, V = res.V, Λ = res.Λ,
               pop = m.pop, A_total = m.A_total, mean_wealth,

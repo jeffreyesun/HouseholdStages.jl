@@ -37,8 +37,8 @@
 #   unemployed CHOOSE their job-finding probability `p ∈ [0, 1]` directly — the
 #   lottery over "search succeeds" (`[0 1; 0 1]`) and "search fails" (identity); the
 #   employed rows coincide, so the employed choice is degenerate (`p* = 0`, cost 0).
-#   The sugar single-homes the convex UTILS cost `c(p) = κ_s·((1−p)log(1−p) + p)` and
-#   its closed-form argmax `p*(y) = 1 − exp(−y/κ_s)`; the scale `κ_s = χ/(A_match·θ)`
+#   The sugar single-homes the convex UTILS cost `c(p) = κ_s·((1−p)log(1−p) + p)`, which
+#   the stage solves per cell to its argmax `p*(y) = 1 − exp(−y/κ_s)`; the scale `κ_s = χ/(A_match·θ)`
 #   is calibrated so `c′(p) = χ·e(p)` at the effort `e(p) = −log(1−p)/(A·θ)` the
 #   matching technology `p = 1 − exp(−A·e·θ)` requires — higher tightness ⇒ cheaper
 #   search. (Partial equilibrium: `θ` is a fixed scalar passed as `tightness`.)
@@ -135,8 +135,10 @@ end
 Build the moment-attached endogenous-separations block
 `QuitChoice ∘ FlowUtility ∘ Discount ∘ ZShock ∘ Separation ∘ Matching`, with the
 employment rate, the employed/unconditional `z` mass, and the (employed-origin) `z`
-mass attached as moments. The `:emp` axis is 1 = unemployed, 2 = employed; `w`, `b_u`
-ride `env`; the tightness `θ` and exogenous separation `δ` are fixed params. Six
+mass attached as moments, and the quit-choice leaf carrying the employed mass entering
+and leaving it and the seated keep/quit policy. The `:emp` axis is 1 = unemployed,
+2 = employed; `w`, `b_u` ride `env`; the tightness `θ` and exogenous separation `δ`
+are fixed params. Six
 existing library leaves, no bespoke household stage: the keep/quit choice is a gated
 `ArgmaxStage` whose `-Inf` entry forbids self-promotion (the `:z` spectator delivers
 the reservation-productivity cutoff), and separation + job search is the
@@ -157,12 +159,15 @@ function endogenous_separations_household(p = endogenous_separations_params)
     quit_reward = [0.0   0.0;
                    -Inf  0.0]
 
-    quit_choice  = ArgmaxStage(layout; axis = :emp, reward = quit_reward)
+    quit_choice  = with_moments(ArgmaxStage(layout; axis = :emp, reward = quit_reward);
+        emp_start = at_start((; emp) -> emp == :emp ? 1.0 : 0.0),   # employed mass entering the choice
+        emp_end   = at_end((; emp) -> emp == :emp ? 1.0 : 0.0),     # employed mass the choice keeps
+        quit      = policy((; cell) -> cell.destinations == 1 ? 1.0 : 0.0))  # dest 1 = :unemp, the quit
     flow_utility = UtilityStage(layout;
         utility = (; emp, z, env) -> emp == :emp ? u_crra(env.w * z, Val(p.σ)) :
                                                    u_crra(env.b_u, Val(p.σ)))
     discount = TimeDiscountingStage(layout; β = p.β)
-    z_shock  = MarkovStage(layout; axis = :z, transition_matrix = T_z)
+    z_shock  = MarkovStage(layout; axis = :z, transition_matrix = T_z')
 
     search_and_match = SearchMatchingStage(layout;  # Separation ∘ Matching (derived sugar):
         separation          = p.δ,                  #   the separated search this same period
@@ -172,10 +177,10 @@ function endogenous_separations_household(p = endogenous_separations_params)
     )
 
     hh = quit_choice ∘ flow_utility ∘ discount ∘ z_shock ∘ search_and_match   # 6 leaves
-    return define_moments!(hh;
-        employment = at_end(integrand = (; emp) -> emp == :emp ? 1.0 : 0.0, reduce = sum),
-        z_emp      = at_end(integrand = (; z, emp) -> emp == :emp ? z : 0.0, reduce = sum),
-        z_uncond   = at_end(integrand = (; z) -> z, reduce = sum),
+    return moments_at_end(hh;
+        employment = (; emp) -> emp == :emp ? 1.0 : 0.0,
+        z_emp      = (; z, emp) -> emp == :emp ? z : 0.0,
+        z_uncond   = (; z) -> z,
     )
 end
 

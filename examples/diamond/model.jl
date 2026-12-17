@@ -91,7 +91,7 @@ function diamond_household(p = params)
 
     citychoice = LogitChoiceStage(layout;
         axis        = :city,
-        cost_matrix = move_cost_matrix(p),
+        cost_matrix = move_cost_matrix(p)',
         ε           = p.ε)
     # The amenity flow is env-supplied per city (declaring `env` makes it
     # re-seated each backward, so the outer loop can vary it).
@@ -105,21 +105,20 @@ function diamond_household(p = params)
         end)
     savings = ConsumptionSavingsStage(layout;
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)))
+        utility = (; c) -> u_crra(c, Val(p.σ)))
 
     hh = citychoice ∘ amenity ∘ receipt ∘ savings
 
     hi_in(c) = (; city, skill) -> (city == c && skill == :high) ? 1.0 : 0.0
     pop_in(c) = (; city) -> city == c ? 1.0 : 0.0
-    return define_moments!(hh;
-        K_supplied   = at_end(integrand = :wealth, reduce = sum),
-        pop_rustbelt = at_end(integrand = pop_in(:rustbelt), reduce = sum),
-        pop_sunbelt  = at_end(integrand = pop_in(:sunbelt),  reduce = sum),
-        pop_hub      = at_end(integrand = pop_in(:hub),      reduce = sum),
-        hi_rustbelt  = at_end(integrand = hi_in(:rustbelt), reduce = sum),
-        hi_sunbelt   = at_end(integrand = hi_in(:sunbelt),  reduce = sum),
-        hi_hub       = at_end(integrand = hi_in(:hub),      reduce = sum),
-    )
+    return moments_at_end(hh;
+        K_supplied   = :wealth,
+        pop_rustbelt = pop_in(:rustbelt),
+        pop_sunbelt  = pop_in(:sunbelt),
+        pop_hub      = pop_in(:hub),
+        hi_rustbelt  = hi_in(:rustbelt),
+        hi_sunbelt   = hi_in(:sunbelt),
+        hi_hub       = hi_in(:hub))
 end
 
 

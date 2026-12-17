@@ -10,11 +10,11 @@ age-declining risky share is the CGM signature.
 
 ## The household block (existing stages only)
 
-The within-period chain is the `examples/portfolio` chain, wrapped in the
-`examples/life_cycle` finite-horizon `replicate_age` driver:
+The block is one within-period chain of existing stages over the
+`(wealth, income)` layout:
 
 ```
-replicate_age(IncomeShock ∘ Receipt ∘ ConsumptionSavings ∘ Portfolio, N; axis = :age)
+IncomeShock ∘ Receipt ∘ ConsumptionSavings ∘ Portfolio
 ```
 
 | stage | library object | role |
@@ -24,26 +24,26 @@ replicate_age(IncomeShock ∘ Receipt ∘ ConsumptionSavings ∘ Portfolio, N; a
 | `ConsumptionSavings` | `ConsumptionSavingsStage` | picks invested wealth `b'`, `c = x − b'` |
 | `Portfolio` | `GaussianLoadingStage` (portfolio reading: anchor = `R_f`, increment = excess return) | picks the continuous risky share `θ ∈ [0, 1]`; next wealth `b'·(R_f + θ·(μ_x + σ_x·Z))`, the Gaussian excess moment-matched to the equity calibration |
 
-**No bespoke stage.** This is the four-stage portfolio chain under the
-life-cycle product combinator. The one subtlety versus the plain `life_cycle`
-example: `Receipt` carries **no** `(1+r)` factor, because the gross return is
-delivered entirely by the portfolio stage (the risk-free leg `R_f` plays the
-role of `1+r`). Baking a return into `Receipt` too would double-count it.
+**No bespoke stage.** This is the four-stage portfolio chain. The one subtlety
+versus the plain `life_cycle` example: `Receipt` carries **no** `(1+r)` factor,
+because the gross return is delivered entirely by the portfolio stage (the
+risk-free leg `R_f` plays the role of `1+r`). Baking a return into `Receipt`
+too would double-count it.
 
-The finite-horizon solve — backward sweep threading the continuation value
-across ages, then a forward cohort simulation — is example-side driver logic
-in `steady_state.jl`, identical in shape to `life_cycle/steady_state.jl`.
+The finite-horizon solve is `solve_transition_given_env_path!` run along the
+age-indexed env path in `steady_state.jl`: the age-earnings hump `y(age)` rides
+in `env`, one backward sweep sets the value from the zero terminal
+continuation, and one forward sweep carries the newborn cohort age by age.
 
 ## Reading the risky share per age
 
-Each per-age component is the four-stage chain, so it carries **two**
-policy-bearing leaves (savings and the risky share). `policy(::ChainStage)`
-errors on more than one leaf, so the driver reads the risky-share policy
-directly off the portfolio leaf — the last stage of each age component,
-`comp[a].buffer.stages[end]`. The policy θ*[cell] is indexed by *post-savings*
-wealth `b'`, so the age profile weights it by the distribution pushed forward
-through the leading sub-stages (shock → receipt → savings), not the
-start-of-period distribution.
+The chain carries **two** choosing leaves (savings and the risky share). The
+risky share is read as the `mean_risky_share` moment attached at the start of
+the portfolio leaf: θ*[cell] is indexed by *post-savings* wealth `b'`, so the
+moment weights it by the distribution entering the portfolio — the one produced
+by the leading sub-stages (shock → receipt → savings) — not the start-of-period
+distribution. The solver evaluates the moment against the cohort entering each
+age, so it reads as one value per age.
 
 ## Results (`σ = 4`, premium ≈ 5%, N = 25)
 
@@ -63,7 +63,7 @@ age :  θ*(age)   mean financial wealth
   toward the **Merton interior share ≈ 0.28** as human wealth depletes. This
   is the CGM signature.
 - Mean cross-sectional wealth ≈ 1.29; the financial-wealth profile is
-  hump-shaped, peaking (~2.5) just before retirement.
+  hump-shaped, peaking (~2.5) at age 21, just after retirement.
 - The terminal age reads θ* = 0 mechanically (no bequest ⇒ `b' = 0`).
 
 ## Limitation surfaced by the dogfood

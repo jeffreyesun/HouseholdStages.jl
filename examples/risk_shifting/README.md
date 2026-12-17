@@ -69,7 +69,7 @@ grid `N_a = 200`, log-spaced on `[0, 200]`.
 ```
 Risk-shifting steady state (σ = 2.0, a_floor = 0.50, E[R_k] = 1.080 vs R_f = 1.06)
   mass(Λ)               = 1.000000
-  mean wealth           = 0.9822
+  mean wealth           = 0.9821
   project risk θ*: poor = 1.000  (near floor a≈0.50)
   project risk θ*: rich = 0.019  (top decile a≈200)
   ⇒ risk-shifting: poor gamble 51.9× more than rich

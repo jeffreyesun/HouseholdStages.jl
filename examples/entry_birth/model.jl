@@ -93,22 +93,19 @@ function entry_birth_household(p = entry_birth_params; birth_mass = 1 - p.s)
     g = zeros(p.N_w, n_y, 1)
     g[1, :, 1] .= birth_mass .* π            # newborns: zero wealth, ergodic income
 
-    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y)
-    receipt = WealthChangeStage(layout;
-        axis        = :wealth,
-        wealth_post = (; wealth, income, env) -> (1 + env.r) * wealth + env.w * income,
-    )
+    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y')
+    receipt = IncomeStage(layout)
     savings = ConsumptionSavingsStage(layout;
         β               = p.β,
-        utility         = (cell, c) -> u_crra(c, Val(p.σ)),
+        utility         = (; c) -> u_crra(c, Val(p.σ)),
         axis            = :wealth,
     )
     exit  = ExogenousExit(layout; survival = p.s, bequest = p.bequest)
     entry = EntryStage(layout; entry = g)
 
     hh = shock ∘ receipt ∘ savings ∘ exit ∘ entry
-    return define_moments!(hh;
-        pop     = at_end(integrand = 1.0,     reduce = sum),
-        A_total = at_end(integrand = :wealth, reduce = sum),
+    return moments_at_end(hh;
+        pop     = 1.0,
+        A_total = :wealth,
     )
 end

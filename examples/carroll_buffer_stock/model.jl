@@ -3,8 +3,8 @@
 #####################################################################
 #
 # Impatient consumers with PERMANENT (unit-root) and TRANSITORY income shocks
-# accumulate a target buffer stock of wealth. The defining obstruction (catalog
-# §0 ◐) is that the unit-root permanent component is NOT a stationary
+# accumulate a target buffer stock of wealth. The defining obstruction
+# is that the unit-root permanent component is NOT a stationary
 # `MarkovStage` on a fixed grid. Carroll's own solution NORMALIZES every level
 # variable by permanent income `P_t`; in ratio-to-permanent-income units the
 # problem is stationary and lives on a fixed grid.
@@ -88,8 +88,9 @@ Build the normalized-units Carroll buffer-stock block
 — existing stages only. The permanent-income normalization leaves two
 artefacts: the budget division by `G·ψ` (in the receipt closure) and the
 continuation reweight `(G·ψ)^{1-σ}` (the asymmetric `PointwiseScaleStage`,
-`forward = 1` so the distribution Λ is untouched). `mean_m = ∫ m dΛ` (the
-buffer-stock target in normalized units) is attached.
+`forward = 1` so the distribution Λ is untouched). `mean_m = ∫ m dΛ`, paired
+with the distribution entering the savings choice (the buffer-stock target in
+normalized cash on hand), is attached.
 """
 function carroll_household(p = carroll_params)
     P_ψ = repeat(p.p_ψ', length(p.ψ_grid))     # iid permanent shock ⇒ identical rows
@@ -101,23 +102,21 @@ function carroll_household(p = carroll_params)
         :xi     => Discrete(p.ξ_grid),
     )
 
-    shock_ψ = MarkovStage(layout; axis = :psi, transition_matrix = P_ψ)
+    shock_ψ = MarkovStage(layout; axis = :psi, transition_matrix = P_ψ')
     reweight = PointwiseScaleStage(layout;
         backward = FromEnv(:psi_reweight),     # (G·ψ)^{1-σ} array, varies along :psi
         forward  = 1.0)                        # leave the distribution untouched
-    shock_ξ = MarkovStage(layout; axis = :xi, transition_matrix = P_ξ)
+    shock_ξ = MarkovStage(layout; axis = :xi, transition_matrix = P_ξ')
     receipt = WealthChangeStage(layout; axis = :wealth,
         wealth_post = (; wealth, psi, xi, env) ->
             (env.R / (env.G * psi)) * wealth + xi)
     savings = ConsumptionSavingsStage(layout;
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)),
+        utility = (; c) -> u_crra(c, Val(p.σ)),
         axis    = :wealth)
+    savings = with_moments(savings; mean_m = at_start(:wealth))   # cash on hand, before consuming
 
-    hh = shock_ψ ∘ reweight ∘ shock_ξ ∘ receipt ∘ savings
-    return define_moments!(hh;
-        mean_m = at_end(integrand = :wealth, reduce = sum),
-    )
+    return shock_ψ ∘ reweight ∘ shock_ξ ∘ receipt ∘ savings
 end
 
 

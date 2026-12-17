@@ -2,10 +2,10 @@
 # Menu-cost price setting (Golosov–Lucas 2007; Nakamura–Steinsson 2010) — (S,s) on p #
 ################################################################
 #
-# Firm↔household dictionary (the (S,s) durable read on a different axis — §6 of EXAMPLES.md):
+# Firm↔household dictionary (the (S,s) durable read on a different axis; firm readings in STAGES.md):
 #   wealth `b` / capital `k` ↔ the firm's RELATIVE (real) price `p`   (the operative DISCRETE axis)
 #   income / productivity shock ↔ idiosyncratic MARGINAL-COST shock `z` (MarkovStage, Rouwenhorst)
-#   (S,s) durable buy / lumpy invest ↔ menu-cost price RESET           (keep/reset ArgmaxStage, §5(i))
+#   (S,s) durable buy / lumpy invest ↔ menu-cost price RESET           (keep/reset ArgmaxStage)
 #   depreciation / a deterministic WealthChange DRIFT ↔ INFLATION EROSION of the relative price
 #
 # A firm posts a NOMINAL price; with aggregate inflation π the price level rises each period, so a firm
@@ -144,9 +144,10 @@ menu_cost_profit(p, z, par::MenuCostParams) = par.D * (p^(1 - par.ε) - z * p^(-
 """
 Build the menu-cost firm block
 `MarkovStage(:z) ∘ MarkovStage(:price; down-shift) ∘ UtilityStage(profit) ∘ ArgmaxStage(:price; (S,s) reward) ∘ TimeDiscountingStage(β)`,
-with mean price, mean profit, and mean marginal cost attached. The price axis is DISCRETE so
-"keep" (p' = p) is an exact grid point and the inflation erosion is an exact one-index shift.
-Five existing stages, no bespoke firm stage.
+with mean price, mean profit, mean marginal cost, the frequency of price change, and the price and
+marginal-cost marginals with mean price by marginal cost attached. The price axis is DISCRETE so
+"keep" (p' = p) is an exact grid point and the inflation erosion is an exact one-index shift. Five
+existing stages, no bespoke firm stage.
 """
 function menu_cost_firm(p = menu_cost_params)
     log_z, P_z = rouwenhorst(p.ρ_z, p.σ_z, p.N_z)
@@ -158,10 +159,10 @@ function menu_cost_firm(p = menu_cost_params)
         :z     => Discrete(z_grid),
     )
 
-    shock   = MarkovStage(layout; axis = :z,     transition_matrix = P_z)
+    shock   = MarkovStage(layout; axis = :z,     transition_matrix = P_z')
     # Inflation erosion: deterministic down-shift on the price axis. The grid step IS log(1+π), so a
     # firm that keeps its nominal price slides down exactly one index each period (the relative-price drift).
-    erosion = MarkovStage(layout; axis = :price, transition_matrix = erosion_matrix(p.N_p))
+    erosion = MarkovStage(layout; axis = :price, transition_matrix = erosion_matrix(p.N_p)')
     # Monopolistic flow profit. Reads BOTH axes (price and z); the reset ArgmaxStage's reward sees only
     # the (p', p) pair, so the z-dependence of the flow MUST live in a separate UtilityStage.
     profit  = UtilityStage(layout; utility = (; price, z) -> menu_cost_profit(price, z, p))
@@ -171,14 +172,20 @@ function menu_cost_firm(p = menu_cost_params)
     # before) Matrix IS the normal ArgmaxStage reward parameterization; non-supermodular, so the
     # brute ArgmaxStage (not ContinuousArgmaxStage) is the right primitive.
     M = [jp == ip ? 0.0 : -p.F for jp in 1:p.N_p, ip in 1:p.N_p]      # M[after, before]
-    reset = ArgmaxStage(layout; reward = M, axis = :price) ∘
-            TimeDiscountingStage(layout; β = 1 / (1 + p.r))
+    # The reset choice also emits the FREQUENCY OF PRICE CHANGE: the measure of the post-shock,
+    # post-erosion population whose seated destination differs from its entering price index.
+    reset_choice = with_moments(ArgmaxStage(layout; reward = M, axis = :price);
+        freq_change = at_start((; cell) -> cell.destinations != cell.price ? 1.0 : 0.0))
+    reset = reset_choice ∘ TimeDiscountingStage(layout; β = 1 / (1 + p.r))
 
     firm = shock ∘ erosion ∘ profit ∘ reset
-    return define_moments!(firm;
-        mean_price  = at_end(integrand = :price, reduce = sum),
-        mean_profit = at_end(integrand = (; price, z) -> menu_cost_profit(price, z, p), reduce = sum),
-        mean_z      = at_end(integrand = :z, reduce = sum))
+    return with_moments(firm;
+        mean_price     = at_end(:price),
+        mean_profit    = at_end((; price, z) -> menu_cost_profit(price, z, p)),
+        mean_z         = at_end(:z),
+        mass_by_price  = at_end(1.0; by = :price),
+        mass_by_z      = at_end(1.0; by = :z),
+        p_by_z         = at_end(:price; by = :z))
 end
 
 

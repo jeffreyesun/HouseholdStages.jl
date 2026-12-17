@@ -19,7 +19,7 @@ function persistent_transitory_steady_state(p = persistent_transitory_params; ve
     hh  = persistent_transitory_household(p)
     env = persistent_transitory_env(p)
     res = solve_steady_state_given_env!(hh, env)
-    m   = compute_moments(hh, res.Λ, env)
+    m   = res.moments
 
     if verbosity > 0
         @printf "Persistent+transitory income steady state\n"

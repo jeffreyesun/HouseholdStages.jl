@@ -3,41 +3,35 @@ Deterministic transition along one named continuous grid `axis`: each cell moves
 `destination(; ax…[, env])` on that grid — backward interpolates `V_end` there, forward splits the
 cell's mass over the two bracketing points (Young's method). A destination past either end clamps.
 """
-struct DeterministicContinuousStageSpec{F} <: AbstractStageSpec
+struct DeterministicContinuousStageSpec{F} <: AbstractAxisStageSpec
     destination :: F
     axis        :: Symbol
 end
 
 DeterministicContinuousStageSpec(; destination, axis::Symbol) =
-    DeterministicContinuousStageSpec{typeof(destination)}(destination, axis)
+    DeterministicContinuousStageSpec(Source{:scalar}(destination), axis)
 
 @definestage DeterministicContinuousStage DeterministicContinuousStageSpec
 
+tangent_grade(::DeterministicContinuousStageSpec) = :exact_ae
 
-##########################
+
 # Gridded implementation #
-##########################
+#------------------------#
 
-operative_axis(spec::DeterministicContinuousStageSpec) = spec.axis
-tangent_grade(::DeterministicContinuousStageSpec)     = :exact_ae
-
-# Kernel: an `InterpKernel` holding one float destination per origin cell.
 allocate_kernel(spec::DeterministicContinuousStageSpec, ::Type{T}, start_layout::GriddedLayout,
                 ::GriddedLayout) where {T} =
     InterpKernel(zeros(T, layout_size(start_layout)), Val(axis_position(start_layout, spec.axis)))
 
-"Cache: the destination as a materialised [`ScalarField`](@ref)."
 allocate_cache(spec::DeterministicContinuousStageSpec, ::Type{T}, start_layout::GriddedLayout,
                ::GriddedLayout) where {T} =
     (destination = ScalarField(spec.destination, start_layout, T),)
 
-function backward!(V_start, spec::DeterministicContinuousStageSpec, start_layout::GriddedLayout,
-                   ::GriddedLayout, V_end;
-                   env, kernel, scratch, cache, env_changed::Bool = true)
-    destinations(kernel) .= materialize_scalar!(cache.destination, spec.destination, start_layout, env; env_changed)
-    seat_interp!(kernel, scratch.kernel_scratch.dest_grid)
-    backward!(V_start, kernel, V_end; scratch = scratch.kernel_scratch)
-    return (V_start, kernel)
+fields(stage::DeterministicContinuousStage) = (stage.cache.destination,)
+
+function reseat!(stage::DeterministicContinuousStage)
+    destinations(stage.kernel) .= stage.cache.destination.data
+    seat_interp!(stage.kernel, stage.scratch.kernel_scratch.dest_grid)
+    return nothing
 end
 
-# forward! (the Young-split mass scatter) is the generic default.

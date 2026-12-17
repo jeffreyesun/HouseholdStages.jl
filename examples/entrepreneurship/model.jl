@@ -12,8 +12,8 @@
 #
 # READ THIS FIRST — why both occupational legs run the same chain.
 # ------------------------------------------------------------------
-# The catalog status is ◐ (EXAMPLES.md §2), and the ◐ is one thing the library
-# cannot say: a `GaussianLoadingStage`'s risky technology
+# One thing the library cannot say shapes this example: a
+# `GaussianLoadingStage`'s risky technology
 # (`anchor`/`increment_mean`/`increment_sd`) is scalars or `FromEnv`, never
 # axis-closures, so ONE shared business stage offers the same gamble to every
 # occupation and cannot be switched on for one slice and off for another. The
@@ -29,8 +29,8 @@
 # and that return IS the `Business` stage's `anchor`, so dropping the stage from
 # the worker leg would drop the safe return with it. The worker's `Business` is
 # DEGENERATE (zero excess mean, a numerically-negligible excess sd — the safe
-# asset; the Gaussian stage requires σ > 0) and its `Realize` is the identity
-# branch. The two legs then differ ONLY in the VALUES / the captured Bool fed to
+# asset; the Gaussian stage requires σ > 0) and its `Realize` is the floor
+# branch, `a ↦ max(a, a_floor)`. The two legs then differ ONLY in the VALUES / the captured Bool fed to
 # the shared stages — exactly the `examples/discount_heterogeneity` device (one
 # builder, parameterised by value). An `ArgmaxStage` over the `:occupation` axis
 # seats the occupational CHOICE on top. The `examples/risk_shifting`
@@ -168,13 +168,13 @@ function entrepreneurship_leg(p::EntrepreneurshipParams; wage::Float64,
         wealth_post = (; wealth) -> wealth + wage)
     savings = ConsumptionSavingsStage(layout;
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)))
+        utility = (; c) -> u_crra(c, Val(p.σ)))
     business = GaussianLoadingStage(layout; axis = :wealth,                      # safe (worker) or mean-neutral project (entrepreneur)
         anchor = p.R_f, increment_mean = excess_mean, increment_sd = excess_sd)
     realize = WealthChangeStage(layout; axis = :wealth,                       # entrepreneur: productivity z + limited liability; worker: floor alone
         wealth_post = (; z, wealth, env) ->
             entrepreneur ? max(z * wealth, env.a_floor) : max(wealth, env.a_floor))
-    zshock = MarkovStage(layout; axis = :z, transition_matrix = p.P_z)        # z transitions for next period (placed last)
+    zshock = MarkovStage(layout; axis = :z, transition_matrix = p.P_z')        # z transitions for next period (placed last)
 
     return receipt ∘ savings ∘ business ∘ realize ∘ zshock
 end
@@ -190,7 +190,9 @@ cost `κ` of entrepreneurship). The entrepreneur's Gaussian excess moments are
 matched to the success/failure bet `{R_up − R_f w.p. p_up, R_dn − R_f}`:
 `μ_x = p_up·(R_up − R_f) + (1 − p_up)·(R_dn − R_f)` (= 0 by the mean-neutral
 calibration) and `σ_x = √(p_up(1 − p_up))·|R_up − R_dn|`. Attaches
-`mean_wealth = ∫ wealth dΛ` and `entrepreneur_share = ∫ 1{occupation = 2} dΛ`.
+`mean_wealth = ∫ wealth dΛ`, `entrepreneur_share = ∫ 1{occupation = 2} dΛ`, the
+per-occupation mass and mean wealth (`by = :occupation`) and the cell mass
+(`by = (:wealth, :z, :occupation)`).
 """
 function entrepreneurship_household(p = entrepreneurship_params)
     μx = p.p_up * (p.R_up - p.R_f) + (1 - p.p_up) * (p.R_dn - p.R_f)         # 0 (mean-neutral)
@@ -208,11 +210,15 @@ function entrepreneurship_household(p = entrepreneurship_params)
                   -p.κ  -p.κ]
     occ_choice = ArgmaxStage(occ_layout; axis = :occupation, reward = occ_reward)
 
-    hh = occ_choice ∘ legs
-    return define_moments!(hh;
-        mean_wealth       = at_end(integrand = :wealth, reduce = sum),
-        entrepreneur_share = at_end(integrand = (; occupation) -> occupation > 1.5 ? 1.0 : 0.0,
-                                    reduce = sum))
+    # The moments land on the product, which fans them into every leg and combines at the read;
+    # leg `k` reads `occupation = k`, so `by = :occupation` splits the legs and the share integrand
+    # picks out the entrepreneurs.
+    return with_moments(occ_choice ∘ legs;
+        mean_wealth        = at_end(:wealth),
+        entrepreneur_share = at_end((; occupation) -> occupation > 1.5 ? 1.0 : 0.0),
+        occupation_mass    = at_end(1.0; by = :occupation),
+        occupation_wealth  = at_end(:wealth; by = :occupation),
+        cell_mass          = at_end(1.0; by = (:wealth, :z, :occupation)))
 end
 
 "The exogenous entrepreneurship env: the limited-liability floor `a_floor` read by both legs' `Realize`."

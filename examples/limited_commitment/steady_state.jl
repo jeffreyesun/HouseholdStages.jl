@@ -21,20 +21,21 @@ function limited_commitment_steady_state(p = limited_commitment_params; verbosit
     hh  = limited_commitment_household(p)
     env = limited_commitment_env(p)
     res = solve_steady_state_given_env!(hh, env)
-    m   = compute_moments(hh, res.Λ, env)
+    m   = res.moments
+    A_lowy, A_highy = m.A_lowy / m.M_lowy, m.A_highy / m.M_highy
 
     if verbosity > 0
         @printf "Limited-commitment steady state (β = %.2f, σ = %.1f, r = %.4f)\n" p.β p.σ p.r
         @printf "  solvency bounds B(y) = %s  (y = %s)\n" string(p.solvency_bounds) string(p.y_grid)
         @printf "  ΣΛ                   = %.6f\n" sum(res.Λ)
         @printf "  A_mean               = %+.4f\n" m.A_mean
-        @printf "  mean a | low income  = %+.4f   (bound %.2f)\n" m.A_lowy p.solvency_bounds[1]
-        @printf "  mean a | high income = %+.4f   (bound %.2f)\n" m.A_highy p.solvency_bounds[end]
+        @printf "  mean a | low income  = %+.4f   (bound %.2f)\n" A_lowy p.solvency_bounds[1]
+        @printf "  mean a | high income = %+.4f   (bound %.2f)\n" A_highy p.solvency_bounds[end]
         @printf "  VFI iters = %d, Λ iters = %d\n" res.history.vfi_iters res.history.lambda_iters
     end
 
     return (; r = p.r, V = res.V, Λ = res.Λ,
-              A_mean = m.A_mean, A_lowy = m.A_lowy, A_highy = m.A_highy,
+              A_mean = m.A_mean, A_lowy, A_highy,
               history = res.history)
 end
 

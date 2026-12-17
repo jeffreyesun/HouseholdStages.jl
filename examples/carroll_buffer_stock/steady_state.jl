@@ -17,7 +17,7 @@ function carroll_steady_state(p = carroll_params; verbosity = 1)
     hh  = carroll_household(p)
     env = carroll_env(p)
     res = solve_steady_state_given_env!(hh, env)
-    m   = compute_moments(hh, res.Λ, env)
+    m   = res.moments
     if verbosity > 0
         @printf "Carroll buffer-stock steady state (β=%.3f, σ=%.1f, R=%.3f, G=%.3f)\n" p.β p.σ p.R p.G
         @printf "  mass(Λ)            = %.6f\n" sum(res.Λ)

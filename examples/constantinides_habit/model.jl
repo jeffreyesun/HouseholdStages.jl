@@ -39,8 +39,8 @@
 # is FINITE at `c = 0`.) The standard subsistence treatment resolves it: floor
 # the surplus at a small `ε > 0` (`c_floor`), so felicity stays finite and the
 # `−∞` region becomes a steep-but-finite penalty the agent avoids in
-# equilibrium. With `c_floor` tiny the floored region is unreachable (the
-# stationary mass keeps the surplus well above it — verified in the driver), so
+# equilibrium. With `c_floor` tiny the floored region is all but unreachable
+# (the stationary mass in it is about 2.5e-5, verified in the driver), so
 # this is numerically the Constantinides subsistence model. This is exactly the
 # "consumption floor" regularization used throughout the quantitative
 # subsistence-utility literature.
@@ -102,15 +102,19 @@ function constantinides_habit_household(p = ConstantinidesHabitParams())
                  :income => Discrete(p.y_grid))
     # Pre-choice stages see `:savings_choice` as a SINGLETON; the choice-block stages see it FULL
     # (the candidate-b' grid). `Choose` grows 1→N_w, `Forget` collapses N_w→1.
-    block = GriddedLayout(axes_base..., :savings_choice => Discrete([1]))
+    layout = GriddedLayout(axes_base..., :savings_choice => Discrete([1]))
     full  = GriddedLayout(axes_base..., :savings_choice => Discrete(collect(1:p.N_w)))
 
-    shock   = MarkovStage(block; axis = :income, transition_matrix = p.P_y)
-    receipt = WealthChangeStage(block;                                    # cash-on-hand x = (1+r)a + w·y
+    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y')
+    receipt = WealthChangeStage(layout;                                    # cash-on-hand x = (1+r)a + w·y
         wealth_post = (; wealth, income) -> (1 + p.r) * wealth + p.w * income)   # defaults: (; axis = :wealth)
-    choose  = ArgmaxStage(block, full; axis = :savings_choice, reward = zeros(p.N_w, 1))
-    felicity = UtilityStage(full; utility = (; wealth, savings_choice, habit) ->     # u(c − γS), c = x − b'
-        u_constantinides(wealth - wgrid[Int(savings_choice)], habit, p))
+    choose  = with_moments(ArgmaxStage(layout, full; axis = :savings_choice, reward = zeros(p.N_w, 1));
+        savings = policy((; savings_choice_next) -> savings_choice_next))
+    felicity = with_moments(UtilityStage(full; utility = (; wealth, savings_choice, habit) ->     # u(c − γS), c = x − b'
+            u_constantinides(wealth - wgrid[Int(savings_choice)], habit, p));
+        floor_mass  = at_start((; wealth, habit, savings_choice) ->
+            (wealth - wgrid[Int(savings_choice)] - p.γ * habit) <= p.c_floor ? 1.0 : 0.0),
+        choose_mass = at_start(1.0; by = (:wealth, :habit, :income)))
     discount = TimeDiscountingStage(full; β = p.β)
     habitup  = WealthChangeStage(full; axis = :habit,                     # S' = (1−δ_S)S + (x − b')
         wealth_post = (; habit, wealth, savings_choice) -> (1 - p.δ_S) * habit + (wealth - wgrid[Int(savings_choice)]))
@@ -119,7 +123,7 @@ function constantinides_habit_household(p = ConstantinidesHabitParams())
     forget   = ForgetfulSumStage(full; axis = :savings_choice)
 
     hh = shock ∘ receipt ∘ choose ∘ felicity ∘ discount ∘ habitup ∘ setliq ∘ forget
-    return define_moments!(hh;
-        mean_wealth = at_end(integrand = :wealth, reduce = sum),
-        mean_habit  = at_end(integrand = :habit,  reduce = sum))
+    return moments_at_end(hh;
+        mean_wealth = :wealth,
+        mean_habit  = :habit)
 end

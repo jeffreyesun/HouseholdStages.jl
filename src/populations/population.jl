@@ -6,27 +6,23 @@
 "Supertype of distribution representations. A kernel acts on these as a linear operator."
 abstract type AbstractPopulation end
 
-"A distribution as a histogram of `masses` over a layout's grid cells."
+"A distribution as a histogram of `masses` over a layout's cells."
 struct GriddedPopulation{A<:AbstractArray} <: AbstractPopulation
     masses :: A
 end
 
-"The raw mass array backing a `GriddedPopulation`."
+"The histogram of a `GriddedPopulation`, one mass per layout cell."
 masses(p::GriddedPopulation) = p.masses
-Base.Array(p::GriddedPopulation) = p.masses
 Base.sum(p::GriddedPopulation)   = sum(p.masses)
 
-"Wrap a raw mass array as a `GriddedPopulation`; a population passes through unchanged."
+"`Λ` as a `GriddedPopulation`; a population passes through."
 as_population(Λ::AbstractArray)    = GriddedPopulation(Λ)
 as_population(Λ::AbstractPopulation) = Λ
 
-"Equal mass in every cell of the layout, summing to one."
+"The uniform `GriddedPopulation` over `layout`'s cells, at the layout's precision."
 uniform_distribution(layout::GriddedLayout) =
-    GriddedPopulation(fill(inv(prod(layout_size(layout))), layout_size(layout)))
+    GriddedPopulation(fill(eltype(layout)(inv(prod(layout_size(layout)))), layout_size(layout)))
 
-"""
-The mass-weighted sum `⟨f, Λ⟩ = Σ f·λ` of a layout-shaped state function `f` against the population
-`Λ`. It does not divide by `Σ(Λ)`, so `⟨1, Λ⟩` gives total mass rather than one.
-"""
+"`⟨f, Λ⟩ = Σ f·λ`, undivided by `Σ Λ`, so `⟨1, Λ⟩` is the total mass."
 expectation(f::AbstractArray, Λ::GriddedPopulation) = sum(f .* masses(Λ))
 expectation(f::AbstractArray, Λ::AbstractArray)     = sum(f .* Λ)

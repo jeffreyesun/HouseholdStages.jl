@@ -12,10 +12,10 @@
 # (derived sugar) expands to exactly
 # `MarkovStage(separation) ∘ MixingStage(job-search lottery)`;
 # chains flatten, so the chain leaves are unchanged. The convex probability-space cost
-# `c(p) = κ_s·((1−p)log(1−p) + p)`, its closed-form argmax `p*(y) = 1 − exp(−y/κ_s)`,
-# and the calibration bridge `κ_s = χ/(A_match·θ)` are built into the sugar
-# (single-homed in `src/stages/derived/search_matching.jl`) — no local cost/policy
-# closures are rolled here.
+# `c(p) = κ_s·((1−p)log(1−p) + p)` and the calibration bridge `κ_s = χ/(A_match·θ)` are
+# built into the sugar (single-homed in `src/stages/derived/search_matching.jl`) — no
+# local cost closure is rolled here, and the stage solves the cost for `p*` per cell,
+# reaching `p*(y) = 1 − exp(−y/κ_s)`.
 #
 # - `Separation` (`MarkovStage` on `:emp`): the employed lose their job w.p. `δ`
 #   (transition `[1 0; δ 1−δ]`). TIMING: separation runs FIRST, so a worker
@@ -111,6 +111,8 @@ function search_matching_household(p = search_matching_params)
         effort_cost_scale   = p.χ,                   #   tightness defaults to reading env.θ
         matching_efficiency = p.A_match,
     )
+    search_and_match = with_moments(search_and_match;   # the job-finding policy p*, on the Matching leaf
+        p_find = policy((; cell) -> cell.θstar; stage = :last))
 
     receipt = WealthChangeStage(layout;      # defaults: (; axis = :wealth)
         wealth_post = (; wealth, emp, env) -> (1 + env.r) * wealth +
@@ -119,14 +121,13 @@ function search_matching_household(p = search_matching_params)
 
     savings = ConsumptionSavingsStage(layout;   # defaults: (; axis = :wealth)
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)),
+        utility = (; c) -> u_crra(c, Val(p.σ)),
     )
 
     hh = search_and_match ∘ receipt ∘ savings        # chains flatten: 4 leaves
-    return define_moments!(hh;
-        employment   = at_end(integrand = (; emp) -> emp == :emp ? 1.0 : 0.0,
-                              reduce = sum),
-        K_supplied   = at_end(integrand = :wealth, reduce = sum),
+    return moments_at_end(hh;
+        employment   = (; emp) -> emp == :emp ? 1.0 : 0.0,
+        K_supplied   = :wealth,
     )
 end
 

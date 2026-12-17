@@ -36,7 +36,7 @@ wealth_post = (; rtype, wealth, env) -> env.R_by_type[Int(rtype)] * wealth
 ```
 
 carries the per-type return cleanly and faithfully — "the return process is the model's, not the
-package's" (catalog §2). `R(rtype)` is supplied via `env`, so the heterogeneous and homogeneous
+package's". `R(rtype)` is supplied via `env`, so the heterogeneous and homogeneous
 calibrations are a pure `env` swap on an identical block.
 
 A homogeneous `GaussianLoadingStage` portfolio leg composes cleanly on top (see `examples/portfolio`),

@@ -6,7 +6,7 @@ using Statistics
 # and solved to a stationary steady state through the library outer loop (VFI fixed point + forward Λ
 # stationarity + moments). A stylized mean-reverting income-fluctuation block with a risk/attention
 # choice — the economics are deliberately simple; the point is that the primitive composes with `∘`
-# and runs through `solve_steady_state_given_env!` and `define_moments!`/`compute_moments` as is.
+# and runs through `solve_steady_state_given_env!` and `with_moments`/`moments` as is.
 
 @testset "streaming-choice — steady state in a ∘-composed chain" begin
     ws     = collect(range(0.0, 10.0; length = 60))
@@ -23,18 +23,18 @@ using Statistics
     disc    = TimeDiscountingStage(layout; β = 0.95)
 
     hh  = shock ∘ receipt ∘ util ∘ risk ∘ disc
-    hh  = define_moments!(hh; mean_wealth = at_end(integrand = :wealth, reduce = sum))
+    hh  = moments_at_end(hh; mean_wealth = :wealth)
     env = (; ρ = 0.85)                                               # mean-reversion ⇒ bounded stationary wealth
 
     res = solve_steady_state_given_env!(hh, env)
     @test isapprox(sum(res.Λ), 1.0; atol = 1e-6)                     # stationary distribution, mass conserved
     @test all(isfinite, res.V)                                       # VFI fixed point is finite
 
-    m = compute_moments(hh, res.Λ, env)
+    m = res.moments
     @test m.mean_wealth > 0                                          # moment path runs end-to-end
 
     # Risk-averse (concave) continuation ⇒ the attention/risk choice mostly insures (low dispersion).
-    @test mean(policy(risk)) < 1.5 / 2
+    @test mean(persisted(risk).θstar) < 1.5 / 2
 
     # The sequence-space Jacobian runs THROUGH the chain containing the streaming stage and returns
     # a finite, non-trivial d(mean_wealth)/dρ.

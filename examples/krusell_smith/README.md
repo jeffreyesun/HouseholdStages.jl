@@ -31,20 +31,16 @@ function ks_household(p = ks_params)
         :income => Discrete(p.y_grid),
     )
 
-    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y)
-    receipt = WealthChangeStage(layout;
-        wealth_post = (; wealth, income, env) -> (1 + env.r) * wealth + env.w * income,
-        axis = :wealth,
-    )
+    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y')
+    receipt = IncomeStage(layout) # defaults: (; axis = :wealth)
     savings = ConsumptionSavingsStage(layout;
-        β               = p.β,
-        utility         = (cell, c; env) -> u_crra(c, Val(p.γ)),
-        axis            = :wealth,
-    )
+        β       = p.β,
+        utility = (; c) -> u_crra(c, Val(p.γ)),
+    ) # defaults: (; axis = :wealth, skip_monotonicity_check = false)
 
     hh = shock ∘ receipt ∘ savings
-    return define_moments!(hh;
-        K_supplied = at_end(integrand = :wealth, reduce = sum),
+    return moments_at_end(hh;
+        K_supplied = :wealth,
     )
 end
 ```
@@ -52,14 +48,14 @@ end
 ## Calibration and result
 
 ```
-K          = 12.8791
+K          = 12.8969
 r          = 4.04 %
-w          = 1.6703
+w          = 1.6711
 β (1 + r)  = 0.9988
 ΣΛ         = 1.0
 ```
 
-in 24 outer iterations.
+in 25 outer iterations.
 
 ## Why the residual floor is wider than Aiyagari's
 

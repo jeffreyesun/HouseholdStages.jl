@@ -24,8 +24,8 @@ function temptation_steady_state(p = temptation_params; verbosity = 1)
 
     res = solve_steady_state_given_env!(hh, env)
     (; V, Λ, history) = res
-    K = compute_moments(hh, Λ, env).K_supplied
-    top_mass = sum(Λ[end, :]) / sum(Λ)
+    K = res.moments.K_supplied
+    top_mass = res.moments.top_mass / sum(Λ)
 
     if verbosity > 0
         @printf "Temptation steady state (β = %.2f, σ = %.1f, σ_t = %.1f, λ = %.2f, r = %.3f)\n" p.β p.σ p.σ_t p.λ p.r

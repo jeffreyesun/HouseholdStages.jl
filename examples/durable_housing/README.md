@@ -20,9 +20,9 @@ Move ∘ IncomeShock ∘ BuyHome ∘ Receipt ∘ UserCost ∘ ConsumptionSavings
 | `BuyHome` | `BuyHomeStage` (`:h`) | Gated `ArgmaxStage`. A renter (h-index 1) may move to any owned size or stay renting; an owner is **gated to keep its own size**. That gate *is* the (S,s) inaction region — only renters re-optimise the stock. |
 | `Receipt` | `WealthChangeStage` (`:wealth`) | `b ↦ (1+r)·b + w·y` (cash-on-hand). Placed after the buy so every cell entering savings has income credited — the wealth-grid floor is then strictly feasible (`c > 0`), which the gated-owner branch requires. |
 | `UserCost` | `WealthChangeStage` (`:wealth`) | `b ↦ b − u·h` with the Jorgenson user cost `u = (r+δ)·q` (foregone return + depreciation/maintenance), charged to everyone on the owned slice. |
-| `ConsumptionSavings` | `ConsumptionSavingsStage` (`:wealth`) | Picks next-period financial wealth `b'`; `c = b − b'`. Flow utility is a Cobb–Douglas consumption–housing composite `c^{1−ξ}·s(h)^ξ` put through CRRA, with the housing service `s(h)` folded in via `utility_axes = (:h,)`. |
+| `ConsumptionSavings` | `ConsumptionSavingsStage` (`:wealth`) | Picks next-period financial wealth `b'`; `c = b − b'`. Flow utility is a Cobb–Douglas consumption–housing composite `c^{1−ξ}·s(h)^ξ` put through CRRA, with the housing service `s(h)` folded in by declaring `h` as a keyword of the utility closure. |
 
-Moments attached to the chain (`define_moments!`): `mean_wealth`, `mean_house`,
+Moments attached to the chain: `mean_wealth`, `mean_house`,
 and the homeownership rate `own_rate = ∫ 1{h>0} dΛ`.
 
 ## A note on the price timing
@@ -37,9 +37,9 @@ housing cost `(r+δ)·q·h` charged uniformly to the owned slice — which *is*
 expressible, sidesteps the distinguishability problem, and is the standard
 Díaz–Luengo-Prado durable timing (per-period maintenance + depreciation, with
 lumpiness coming from the buy gate rather than a one-shot transaction cost).
-The catalog's other listed expression, `DurableAdjustmentStage` (a
-`ContinuousArgmaxStage` whose reward charges `adjustment_cost(d' − d)` at the
-choice), is the route to a one-time convex adjustment cost without any
+Another expression — a `ContinuousArgmaxStage` whose pairwise reward charges
+`adjustment_cost(d' − d)` at the
+choice — is the route to a one-time convex adjustment cost without any
 distinguishability issue.
 
 ## Equilibrium

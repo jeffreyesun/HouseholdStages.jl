@@ -62,11 +62,11 @@ of the participation mechanism itself.
 Partial equilibrium (exogenous returns, wage, cost), so a single `solve_steady_state_given_env!`.
 With the default calibration (`β = 0.955`, 3% premium, `F = 0.025` utils):
 
-- **Participation is partial and differs by type:** overall ≈ 0.35; by type ≈ 0.26 (`σ = 0.50`) and
-  ≈ 0.44 (`σ = 0.85`). The more risk-averse `σ < 1` type accumulates more (stronger prudence),
+- **Participation is partial and differs by type:** overall ≈ 0.36; by type ≈ 0.27 (`σ = 0.50`) and
+  ≈ 0.46 (`σ = 0.85`). The more risk-averse `σ < 1` type accumulates more (stronger prudence),
   reaches the wealth where the fixed cost pays off more often, and participates more — the
   wealth-accumulation channel dominates the desired-share channel here.
-- **Participation rises with wealth:** across equal-mass wealth terciles, ≈ `0.00 → 0.06 → 1.00`. The
+- **Participation rises with wealth:** across equal-mass wealth terciles, ≈ `0.00 → 0.13 → 1.00`. The
   fixed cost creates a wealth threshold below which no one pays to enter — exactly the G–M extensive
   margin.
 - **Conditional shares corner** (`θ̄ ≈ 1.0`): the risk-tolerant `σ < 1` types, tilted further toward

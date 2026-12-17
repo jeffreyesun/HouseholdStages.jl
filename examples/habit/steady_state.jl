@@ -13,7 +13,7 @@ using Printf
 function habit_steady_state(p = HabitParams(); verbosity = 1)
     hh  = habit_household(p)
     res = solve_steady_state_given_env!(hh, NamedTuple())
-    m   = compute_moments(hh, res.Λ, NamedTuple())
+    m   = res.moments
     if verbosity > 0
         @printf "Habit / rational addiction steady state (β=%.2f, α=%.3f, δ_S=%.2f)\n" p.β p.α p.δ_S
         @printf "  mass(Λ)     = %.6f\n" sum(res.Λ)

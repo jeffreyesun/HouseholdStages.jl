@@ -127,10 +127,11 @@ end
 """
 Build the promotion-ladder household block
 `Promotion ∘ Demotion ∘ Receipt ∘ ConsumptionSavings`, with the rung distribution
-(per-rung indicator sums) and mean wealth attached as moments. The `:rung` axis is the
-wage grid itself. `Promotion` is a `MixingStage` blending a CLIMB kernel `K_A` (rung
-i → i+1) and the identity `K_B = I` (stay) at convex cost — the SEARCH direction of the
-hazard control, mirror of `examples/insurance`'s `RetentionStage`. `Demotion` is a
+(per-rung indicator sums) and mean wealth attached as moments and the promotion
+intensity `θ*` tabulated on the `MixingStage` leaf. The `:rung` axis is the
+wage grid itself. `Promotion` blends a CLIMB kernel `K_A` (rung i → i+1) and the
+identity `K_B = I` (stay) at convex cost — the SEARCH direction of the hazard
+control, mirror of `examples/insurance`'s `RetentionStage`. `Demotion` is a
 `MarkovStage` job-loss shock that knocks workers down a rung, closing the ladder. No
 bespoke household stage; the climb/stay/demotion kernels are economic data fed to
 existing stages.
@@ -142,13 +143,14 @@ function promotion_household(p = promotion_params)
         :rung   => Discrete(p.wage_grid),          # axis VALUES are the wages
     )
 
-    promotion = MixingStage(layout; axis = :rung,
-        K_A            = climb_kernel(n_rung),      # θ=1: climb one rung
-        K_B            = identity_kernel(n_rung),   # θ=0: stay
-        cost_curvature = p.cost_curvature)
+    promotion = with_moments(MixingStage(layout; axis = :rung,
+        K_A            = climb_kernel(n_rung)',      # θ=1: climb one rung
+        K_B            = identity_kernel(n_rung)',   # θ=0: stay
+        cost_scale     = inv(p.cost_curvature));
+        θstar = policy((; cell) -> cell.θstar))
 
     demotion = MarkovStage(layout; axis = :rung,    # exogenous job-loss separation shock
-        transition_matrix = demotion_kernel(n_rung, p.p_demote))
+        transition_matrix = demotion_kernel(n_rung, p.p_demote)')
 
     receipt = WealthChangeStage(layout;            # defaults: (; axis = :wealth)
         wealth_post = (; wealth, rung, env) -> (1 + env.r) * wealth + rung,
@@ -156,18 +158,18 @@ function promotion_household(p = promotion_params)
 
     savings = ConsumptionSavingsStage(layout;      # defaults: (; axis = :wealth)
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)),
+        utility = (; c) -> u_crra(c, Val(p.σ)),
     )
 
     # Per-rung mass indicators (one moment per rung) for the rung distribution.
     rung_moments = (; (Symbol("rung_$k") =>
-            at_end(integrand = (; rung) -> rung == p.wage_grid[k] ? 1.0 : 0.0, reduce = sum)
+            at_end((; rung) -> rung == p.wage_grid[k] ? 1.0 : 0.0)
         for k in 1:n_rung)...)
 
     hh = promotion ∘ demotion ∘ receipt ∘ savings
-    return define_moments!(hh;
-        mean_wealth = at_end(integrand = :wealth, reduce = sum),
-        mean_rung   = at_end(integrand = :rung,   reduce = sum),
+    return with_moments(hh;
+        mean_wealth = at_end(:wealth),
+        mean_rung   = at_end(:rung),
         rung_moments...,
     )
 end

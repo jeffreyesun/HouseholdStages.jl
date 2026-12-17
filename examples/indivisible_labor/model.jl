@@ -8,7 +8,7 @@
 # costs nothing. References: Rogerson (1988), Prescott–Rogerson–Wallenius (2009),
 # Chang–Kim (2007, extensive margin).
 #
-# THE ✅ BUILD — discrete participation as an ArgmaxStage (sub-approach (a)). The
+# THE BUILD — discrete participation as an ArgmaxStage (sub-approach (a)). The
 # participation choice is a `(max, +)` over a 2-level `:participation` axis whose reward
 # encodes the work disutility; the chosen participation feeds the budget (the
 # auxiliary-axis pattern, as in two_asset_hank). Household block, existing stages only:
@@ -100,20 +100,25 @@ function indivisible_labor_household(p = indivisible_labor_params)
     part_reward   = [0.0   0.0;
                      -vbar -vbar]
 
-    shock    = MarkovStage(layout; axis = :income, transition_matrix = p.P_y)
-    choose   = ArgmaxStage(layout; axis = :participation, reward = part_reward)
+    shock    = MarkovStage(layout; axis = :income, transition_matrix = p.P_y')
+    choose   = with_moments(ArgmaxStage(layout; axis = :participation, reward = part_reward);  # on the wealth the choice faces
+        work_by_wealth = at_end((; participation) -> participation; by = :wealth),
+        mass_by_wealth = at_end(1.0; by = :wealth))
     budget   = WealthChangeStage(layout; axis = :wealth,                       # cash = (1+r)b + w·ε·n̄·1{work}
         wealth_post = (; wealth, income, participation, env) ->
             (1 + env.r) * wealth + env.w * income * p.nbar * participation)
     savings  = ConsumptionSavingsStage(layout;
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)),
+        utility = (; c) -> u_crra(c, Val(p.σ)),
         axis    = :wealth)
 
     hh = shock ∘ choose ∘ budget ∘ savings
-    return define_moments!(hh;
-        mean_wealth_agg   = at_end(integrand = :wealth, reduce = sum),
-        participation_agg = at_end(integrand = (; participation) -> participation, reduce = sum),
+    return with_moments(hh;
+        mean_wealth_agg   = at_end(:wealth),
+        participation_agg = at_end((; participation) -> participation),
+        mass              = at_end(1.0),
+        work_by_eps       = at_end((; participation) -> participation; by = :income),
+        mass_by_eps       = at_end(1.0; by = :income),
     )
 end
 

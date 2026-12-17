@@ -23,7 +23,7 @@ function miu_steady_state(p = miu_params; verbosity = 1)
 
     res = solve_steady_state_given_env!(hh, env)
     (; V, Λ, history) = res
-    M = compute_moments(hh, Λ, env).M_supplied
+    M = res.moments.M_supplied
 
     if verbosity > 0
         @printf "MIU steady state (β = %.2f, σ = %.1f, σ_m = %.1f, χ = %.2f, r = %.3f, P = %.2f)\n" p.β p.σ p.σ_m p.χ p.r p.P

@@ -26,7 +26,7 @@ function sectoral_steady_state(p = params; verbosity::Int = 1)
 
     res = solve_steady_state_given_env!(hh, env)
     (; V, Λ, history) = res
-    moments = compute_moments(hh, Λ, env)
+    moments = res.moments
 
     verbosity > 0 && @printf(
         "  VFI iters = %d, Λ iters = %d\n", history.vfi_iters, history.lambda_iters)

@@ -13,7 +13,7 @@ using Printf
 function two_asset_pv_steady_state(p = TwoAssetPvParams(); verbosity = 1)
     hh  = two_asset_pv_household(p)
     res = solve_steady_state_given_env!(hh, NamedTuple())
-    m   = compute_moments(hh, res.Λ, NamedTuple())
+    m   = res.moments
     if verbosity > 0
         @printf "Two-asset HANK (Route A′) steady state (r_b=%.3f, r_a=%.3f, κ=%.3f)\n" p.r_b p.r_a p.κ
         @printf "  mass(Λ)        = %.6f\n" sum(res.Λ)

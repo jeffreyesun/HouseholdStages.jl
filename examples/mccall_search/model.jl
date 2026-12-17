@@ -103,11 +103,11 @@ identity_kernel(n::Int) = [i == j ? 1.0 : 0.0 for i in 1:n, j in 1:n]
 """
 Build the moment-attached McCall search block
 `AcceptReject ∘ FlowUtility ∘ Discount ∘ Separation ∘ OfferDraw`, with the employment
-rate and the (employed) wage mass attached as moments. The `:emp` axis is 1 = unemployed,
-2 = employed; the benefit `b_u` is read from `env`. Five existing library stages, no
-bespoke household stage: the accept/reject choice is a gated `ArgmaxStage` whose `-Inf`
-entries forbid voluntary quits, and the `:wage` spectator delivers the reservation-wage
-cutoff.
+rate and the (employed) wage mass attached as moments and the accept policy tabulated
+on the choice leaf. The `:emp` axis is 1 = unemployed, 2 = employed; the benefit `b_u`
+is read from `env`. Five existing library stages, no bespoke household stage: the
+accept/reject choice is a gated `ArgmaxStage` whose `-Inf` entries forbid voluntary
+quits, and the `:wage` spectator delivers the reservation-wage cutoff.
 """
 function mccall_household(p = mccall_params)
     grid = wage_grid(p)
@@ -131,19 +131,20 @@ function mccall_household(p = mccall_params)
     F_K = offer_kernel(F)        # unemployed: redraw an offer from F
     I_K = identity_kernel(n)     # employed: keep the wage
 
-    accept_reject = ArgmaxStage(layout; axis = :emp, reward = accept_reward)
+    accept_reject = with_moments(ArgmaxStage(layout; axis = :emp, reward = accept_reward);
+        accept = policy((; emp_next) -> emp_next == :emp ? 1.0 : 0.0))
     flow_utility  = UtilityStage(layout;
         utility = (; emp, wage, env) -> emp == :emp ? u_crra(wage, Val(p.σ)) :
                                                       u_crra(env.b_u, Val(p.σ)))
     discount   = TimeDiscountingStage(layout; β = p.β)
-    separation = MarkovStage(layout; axis = :emp, transition_matrix = sep_T)
+    separation = MarkovStage(layout; axis = :emp, transition_matrix = sep_T')
     offer_draw = MarkovStage(layout; axis = :wage,
-        transition_matrix = (; emp) -> emp == :unemp ? F_K : I_K)
+        transition_matrix = (; emp) -> (emp == :unemp ? F_K : I_K)')
 
     hh = accept_reject ∘ flow_utility ∘ discount ∘ separation ∘ offer_draw
-    return define_moments!(hh;
-        employment = at_end(integrand = (; emp) -> emp == :emp ? 1.0 : 0.0, reduce = sum),
-        wage_emp   = at_end(integrand = (; wage, emp) -> emp == :emp ? wage : 0.0, reduce = sum),
+    return with_moments(hh;
+        employment = at_end((; emp) -> emp == :emp ? 1.0 : 0.0),
+        wage_emp   = at_end((; wage, emp) -> emp == :emp ? wage : 0.0),
     )
 end
 

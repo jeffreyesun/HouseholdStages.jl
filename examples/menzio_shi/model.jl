@@ -130,8 +130,9 @@ end
 """
 Build the moment-attached Menzio–Shi on-the-job directed-search household
 block `Aim ∘ Match ∘ Receipt ∘ ConsumptionSavings` over (wealth, submarket,
-target). Moments: mean wealth, unemployment rate, and the employed wage bill.
-Four existing stages; the on-the-job match rides the :target dep of `Match`.
+target). Moments: mean wealth, unemployment rate, the employed wage bill, and the
+mass at each submarket. Four existing stages; the on-the-job match rides the
+:target dep of `Match`.
 """
 function menzio_shi_household(p = params)
     sub = submarket_levels(p)
@@ -146,12 +147,12 @@ function menzio_shi_household(p = params)
     n_t = length(p.wages)
     aim = LogitChoiceStage(layout;
         axis        = :target,
-        cost_matrix = fill(p.search_cost, n_t, n_t),   # flat cost (cancels in the softmax)
+        cost_matrix = fill(p.search_cost, n_t, n_t)',   # flat cost (cancels in the softmax)
         ε           = p.ε)
 
     # (2) Match: a Markov draw on :submarket whose transition varies along :target.
     match = MarkovStage(layout; axis = :submarket,
-        transition_matrix = (; target) -> match_transition(target, p))
+        transition_matrix = (; target) -> match_transition(target, p)')
 
     # (3) Receipt: cash-on-hand. Employed earn their submarket wage; unemployed get b.
     receipt = WealthChangeStage(layout;       # defaults: (; axis = :wealth)
@@ -163,13 +164,14 @@ function menzio_shi_household(p = params)
     # (4) Savings on the wealth grid.
     savings = ConsumptionSavingsStage(layout;
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)))
+        utility = (; c) -> u_crra(c, Val(p.σ)))
 
     hh = aim ∘ match ∘ receipt ∘ savings
-    return define_moments!(hh;
-        mean_wealth = at_end(integrand = :wealth, reduce = sum),
-        unemp_rate  = at_end(integrand = (; submarket) -> submarket < 0 ? 1.0 : 0.0, reduce = sum),
-        wage_bill   = at_end(integrand = (; submarket) -> submarket < 0 ? 0.0 : submarket, reduce = sum),
+    return with_moments(hh;
+        mean_wealth = at_end(:wealth),
+        mass_by_sub = at_end(1.0; by = :submarket),
+        unemp_rate  = at_end((; submarket) -> submarket < 0 ? 1.0 : 0.0),
+        wage_bill   = at_end((; submarket) -> submarket < 0 ? 0.0 : submarket),
     )
 end
 

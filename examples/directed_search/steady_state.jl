@@ -24,15 +24,15 @@ function directed_search_steady_state(p = directed_search_params;
     hh  = directed_search_household(p)
     env = (; r, benefit)
     res = solve_steady_state_given_env!(hh, env)
-    m   = compute_moments(hh, res.Λ, env)
+    m   = res.moments
 
     emp_rate  = 1 - m.unemp_rate
     mean_wage = m.wage_bill / emp_rate
 
     # Submarket distribution of the unemployed (their directed-search choice) and
-    # the employed (the wage they hold). Λ is (wealth, employment, submarket).
-    unemp_by_sub = vec(sum(res.Λ[:, 1, :], dims = 1)); unemp_by_sub ./= sum(unemp_by_sub)
-    emp_by_sub   = vec(sum(res.Λ[:, 2, :], dims = 1)); emp_by_sub   ./= sum(emp_by_sub)
+    # the employed (the wage they hold), as moments paired with the block's start.
+    unemp_by_sub = m.unemp_by_sub ./ sum(m.unemp_by_sub)
+    emp_by_sub   = m.emp_by_sub ./ sum(m.emp_by_sub)
 
     if verbosity > 0
         @printf "Directed-search steady state (r = %.3f, b = %.2f, ε = %.3f, sep = %.2f)\n" r benefit p.ε p.sep

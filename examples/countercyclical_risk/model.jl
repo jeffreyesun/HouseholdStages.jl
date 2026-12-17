@@ -115,7 +115,7 @@ Build the countercyclical-risk household block. The income `MarkovStage` is
 handed an ENV-CLOSURE `(; env) -> countercyclical_T(env.z)`, so its
 transition re-seats whenever the aggregate state `env.z` changes:
 
-    MarkovStage(:income; transition_matrix = (; env) -> T(env.z))
+    MarkovStage(:income; transition_matrix = (; env) -> T(env.z)')
         ∘ IncomeStage ∘ ConsumptionSavingsStage.
 
 `A_mean = ∫ wealth dΛ` (the aggregate buffer stock) is the attached moment.
@@ -127,19 +127,16 @@ function countercyclical_household(p = countercyclical_params)
     )
 
     shock   = MarkovStage(layout; axis = :income,
-        transition_matrix = (; env) -> countercyclical_T(env.z, p))
-    receipt = IncomeStage(layout;
-        wealth_post = (; wealth, income, env) -> (1 + env.r) * wealth + env.w * income,
-    )
+        transition_matrix = (; env) -> countercyclical_T(env.z, p)')
+    receipt = IncomeStage(layout)
     savings = ConsumptionSavingsStage(layout;
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)),
+        utility = (; c) -> u_crra(c, Val(p.σ)),
     )
 
     hh = shock ∘ receipt ∘ savings
-    return define_moments!(hh;
-        A_mean = at_end(integrand = :wealth, reduce = sum),
-    )
+    return moments_at_end(hh;
+        A_mean = :wealth)
 end
 
 "Env at a fixed aggregate state `z` (`:boom` / `:recession`): return `r`, wage `w`, state `z`."

@@ -21,10 +21,10 @@ function durable_housing_steady_state(p = durable_housing_params; verbosity = 1)
     hh  = durable_housing_household(p)
     env = durable_housing_env(p)
     res = solve_steady_state_given_env!(hh, env)
-    m   = compute_moments(hh, res.Λ, env)
+    m   = res.moments
 
-    # The buy choice is the 3rd leaf (move, shock, BUY, receipt, usercost, savings).
-    h_pol = HouseholdStages.policy(hh.buffer.stages[3])
+    # The buy choice's seated policy: the house SIZE it chooses at every cell.
+    h_pol = policies(hh).h_pol
 
     if verbosity > 0
         @printf "Durable-housing steady state (r = %.3f, w = %.2f, q = %.2f, σ = %.1f)\n" p.r p.w p.q p.σ
@@ -32,7 +32,7 @@ function durable_housing_steady_state(p = durable_housing_params; verbosity = 1)
         @printf "  mean wealth    = %.4f\n" m.mean_wealth
         @printf "  mean house     = %.4f\n" m.mean_house
         @printf "  ownership rate = %.4f\n" m.own_rate
-        @printf "  size policy    = [%d, %d] (housing index)\n" minimum(h_pol) maximum(h_pol)
+        @printf "  size policy    = [%.2f, %.2f] (house size)\n" minimum(h_pol) maximum(h_pol)
         @printf "  VFI iters = %d, Λ iters = %d\n" res.history.vfi_iters res.history.lambda_iters
     end
     return (; V = res.V, Λ = res.Λ,

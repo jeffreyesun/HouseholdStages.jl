@@ -4,18 +4,18 @@
 #
 # This example COMBINES two already-validated blocks into one firm recursion:
 #   • the convex-investment block of `examples/capital_investment`
-#     (`MarkovStage(:z) ∘ UtilityStage(z·k^α) ∘ CapitalInvestmentStage(:k)`), and
+#     (`MarkovStage(:z) ∘ UtilityStage(z·k^α) ∘ (ArgmaxStage(:k) ∘ TimeDiscountingStage)`), and
 #   • the entry/exit composite of `examples/hopenhayn`
 #     (`EntryStage(g) ∘ … ∘ EndogenousExit(scrap)` on a layout carrying `:exiting`).
 # Clementi–Palazzo's point is that the INTERACTION amplifies fluctuations: entrants
 # draw productivity and start small, invest toward their efficient scale subject to a
 # convex adjustment cost, and exit endogenously when continuation falls below scrap.
 #
-# Household ↔ firm dictionary used here (§6 of EXAMPLES.md):
+# Household ↔ firm dictionary used here (firm readings in STAGES.md):
 #   wealth `b`              ↔ capital `k`                  (the operative continuous axis)
 #   income / employment shock ↔ productivity `z`          (MarkovStage)
-#   saving                 ↔ physical investment `i = k'−(1−δ)k` (CapitalInvestmentStage)
-#   convex saving/effort cost ↔ convex capital-adjustment cost φ·i² (its `effort_cost`)
+#   saving                 ↔ physical investment `i = k'−(1−δ)k` (the argmax reward)
+#   convex saving/effort cost ↔ convex capital-adjustment cost φ·i² (in the same reward)
 #   death                  ↔ firm exit                    (EndogenousExit)
 #   bequest / value of death ↔ scrap / liquidation value  (the REQUIRED `bequest` field)
 #   birth                  ↔ firm entry                   (EntryStage, the additive Λ += g)
@@ -26,7 +26,7 @@
 #
 #     Entry ∘ Profit ∘ Exit ∘ Invest ∘ Shock
 #   = EntryStage(g) ∘ UtilityStage(z·k^α − c_f) ∘ EndogenousExit(scrap)
-#       ∘ CapitalInvestmentStage(:k) ∘ MarkovStage(:z)
+#       ∘ (ArgmaxStage(:k) ∘ TimeDiscountingStage) ∘ MarkovStage(:z)
 #
 # The backward (value) sweep runs the chain right-to-left, reproducing the recursion:
 #
@@ -35,14 +35,13 @@
 #                     max_{k'}[ −φ·max(k'−(1−δ)k,0)² + β·E_{z'|z} V(k',z') ] }.
 #
 #   `Shock`   — MarkovStage backward forms the continuation expectation E[V(k',z')|z].
-#   `Invest`  — CapitalInvestmentStage on `:k` (= ArgmaxStage ∘ TimeDiscountingStage):
-#               supplies the discount β = 1/(1+r) and picks next capital k', paying the
-#               convex cost φ·i² on gross investment i = k'−(1−δ)k (disinvestment free).
-#               Production in this stage is 0 — operating profit lives in the UtilityStage
-#               because the investment stage's `(value;env)` closures cannot see `z`.
+#   `Invest`  — ArgmaxStage on `:k` over the pairwise reward −φ·max(k'−(1−δ)k,0)²,
+#               discounted by TimeDiscountingStage at β = 1/(1+r): picks next capital
+#               k', paying the convex cost φ·i² on gross investment i = k'−(1−δ)k
+#               (disinvestment free). Operating profit lives in the UtilityStage.
 #   `Exit`    — EndogenousExit takes max(continuation, scrap): a firm exits, collecting the
 #               scrap value scrap(k) = resale·k, when its best continuation (already optimized
-#               over k') falls below scrap. This is the §5(i) keep-vs-stop ArgmaxStage the
+#               over k') falls below scrap. This is the keep-vs-stop ArgmaxStage the
 #               exit composite wraps over the transient `:exiting` axis.
 #   `Profit`  — UtilityStage adds the per-period operating profit z·k^α net of the fixed
 #               operating cost c_f. The c_f is LOAD-BEARING for exit: without a fixed cost
@@ -161,10 +160,12 @@ end
 """
 Build the Clementi–Palazzo firm block
 `Entry ∘ Profit ∘ Exit ∘ Invest ∘ Shock` with firm mass, mean capital, mean productivity,
-and mean profit attached as moments. The layout carries the transient `:exiting` axis at
-size 1 that the exit composite grows to 2 and collapses back. Five existing stages, no
-bespoke firm stage: the convex-investment block of `capital_investment` fused with the
-entry/exit composite of `hopenhayn`.
+mean profit, the `:k` and `:z` marginals, and capital by productivity attached as
+moments; the exit composite reports its entering and leaving mass as the
+`pre_exit`/`post_exit` moments. The layout carries the transient
+`:exiting` axis at size 1 that the exit composite grows to 2 and collapses back. Five
+existing stages, no bespoke firm stage: the convex-investment block of
+`capital_investment` fused with the entry/exit composite of `hopenhayn`.
 """
 function clementi_palazzo_firm(p = clementi_palazzo_params)
     log_z, P_z = rouwenhorst(p.ρ_z, p.σ_z, p.N_z)
@@ -178,24 +179,24 @@ function clementi_palazzo_firm(p = clementi_palazzo_params)
         :exiting => Discrete([0]),                  # transient axis the exit composite grows to 2
     )
 
-    shock  = MarkovStage(layout; axis = :z, transition_matrix = P_z)
-    invest = CapitalInvestmentStage(layout;
-        axis         = :k,
-        β            = 1 / (1 + p.r),
-        depreciation = p.δ,
-        production   = (k) -> 0.0,                 # operating profit lives in the UtilityStage
-        effort_cost  = (i) -> p.φ * i^2)           # convex cost on gross investment i ≥ 0
-    exit   = EndogenousExit(layout; bequest = (; k) -> p.resale * k)   # max(continuation, resale·k)
+    shock  = MarkovStage(layout; axis = :z, transition_matrix = P_z')
+    invest = ArgmaxStage(layout; axis = :k,
+        reward = (; before, after) -> -p.φ * max(after - (1 - p.δ) * before, 0.0)^2) ∘
+        TimeDiscountingStage(layout; β = 1 / (1 + p.r))   # convex cost on gross investment i ≥ 0
+    exit   = with_moments(EndogenousExit(layout; bequest = (; k) -> p.resale * k);  # max(continuation, resale·k)
+        pre_exit = at_start((; ) -> 1.0), post_exit = at_end((; ) -> 1.0))
     profit = UtilityStage(layout; utility = (; k, z) -> z * k^p.α - p.c_f)  # reads BOTH k and z
     entry  = EntryStage(layout; entry = p.M .* g)       # Λ += M·g, shaped (k, z, exiting=1)
 
     firm = entry ∘ profit ∘ exit ∘ invest ∘ shock
-    return define_moments!(firm;
-        mass        = at_end(integrand = 1.0,                reduce = sum),
-        mean_k      = at_end(integrand = :k,                 reduce = sum),
-        mean_z      = at_end(integrand = :z,                 reduce = sum),
-        mean_profit = at_end(integrand = (; k, z) -> z * k^p.α, reduce = sum),
-    )
+    return with_moments(firm;
+        mass        = at_end(1.0),
+        mean_k      = at_end(:k),
+        mean_z      = at_end(:z),
+        mean_profit = at_end((; k, z) -> z * k^p.α),
+        mass_by_k   = at_end(1.0; by = :k),
+        mass_by_z   = at_end(1.0; by = :z),
+        k_by_z      = at_end(:k; by = :z))
 end
 
 

@@ -14,14 +14,19 @@ The block is byte-near the Aiyagari spine. The **only** Sidrauski change is
 the savings utility closure:
 
 ```julia
-utility = (cell, c; env) ->
-    u_crra(c, Val(σ)) + χ * u_crra((cell.wealth - c) / env.P, Val(σ_m))
+savings = ContinuousArgmaxStage(layout; axis = :wealth,
+    reward = (; before, after, env) -> begin
+        c = before - after
+        c > 0 || return typemin(Float64)
+        u_crra(c, Val(σ)) + χ * u_crra(after / env.P, Val(σ_m))
+    end) ∘ TimeDiscountingStage(layout; β)
 ```
 
-`cell.wealth - c` is the chosen next-period money holding `m'` (the saving on
+`after` is the chosen next-period money holding `m'` (the saving on
 the `:wealth` = money axis), and `m'/P` is real balances. That single additive
-term is the whole MIU felicity modification — no new stage, no extra
-`utility_axes` (money lives on the savings axis itself).
+term is the whole MIU felicity modification — no new stage; the savings choice is
+a `ContinuousArgmaxStage ∘ TimeDiscountingStage` whose pairwise reward names the
+chosen holding directly.
 
 ## Solve
 

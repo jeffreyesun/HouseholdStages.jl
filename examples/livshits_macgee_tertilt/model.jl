@@ -12,12 +12,12 @@
 # `(1−λ)·earnings`, and it must wait (geometrically) to be readmitted to
 # credit markets.
 #
-# This is the `examples/default` within-period chain — five existing
-# library stages — wrapped in `replicate_age` and solved with the life_cycle
-# finite-horizon driver. **No bespoke household stage** is rolled:
+# This is the `examples/default` within-period chain — six existing
+# library stages, one per-age block solved along the life cycle. **No bespoke
+# household stage** is rolled:
 #
-#     replicate_age( IncomeShock ∘ DefaultChoice ∘ DebtReset ∘ Receipt ∘
-#                    ConsumptionSavings ∘ Readmission , N; axis = :age )
+#     IncomeShock ∘ DefaultChoice ∘ DebtReset ∘ Receipt ∘
+#     ConsumptionSavings ∘ Readmission
 #
 #   IncomeShock  — `MarkovStage` on the `:income` axis (persistent earnings
 #                  risk; the deterministic age-hump `y(age)` rides `env`).
@@ -39,13 +39,16 @@
 #                  good standing next period w.p. `ψ` (mean spell `1/ψ`); a
 #                  good-standing household stays good.
 #
-# The `:status` and `:income` axes are PER-AGE state — `replicate_age`
-# stacks the full six-stage chain per age. The finite-horizon DRIVER in
-# `steady_state.jl` (copied from life_cycle) threads the continuation value
-# across ages and runs a forward cohort sim; the terminal condition forbids
-# dying in debt (a no-bequest "no negative estate" rule on the terminal
-# continuation array — example code, not a stage). Prices are exogenous
-# (risk-free unit bond, partial equilibrium).
+# The `:status` and `:income` axes are state. `steady_state.jl` runs the block
+# along an age-indexed `env` path with `solve_transition_given_env_path!`: the
+# solver's backward sweep threads the continuation value across ages and its
+# forward sweep pushes a newborn cohort through them. The terminal condition
+# forbids dying in debt — a no-bequest "no negative estate" array supplied as
+# the solver's terminal continuation (`0` for `a ≥ 0`, a large negative for
+# `a < 0`). Prices are exogenous (risk-free unit bond, partial equilibrium).
+# The block also emits, on the measure entering the default choice, the filing
+# mass and the good-standing pool, from which the driver reports the by-age
+# filing hazard.
 
 using HouseholdStages
 
@@ -117,29 +120,32 @@ end
 
 """
 The Livshits–MacGee–Tertilt life-cycle bankruptcy household block:
-`replicate_age(IncomeShock ∘ DefaultChoice ∘ DebtReset ∘ Receipt ∘
-ConsumptionSavings ∘ Readmission, N; axis = :age)` with `mean_assets` and
-`excluded_rate` moments attached. The within-period chain is the
-`examples/default` chain verbatim (the file/credit-market mechanics are
-identical); the only life-cycle additions are the hump earnings `y(age)` and
-the finite horizon, both supplied by the driver. The `(wealth, income, status,
-age)` layout is inlined with `:age` a size-1 singleton (the product grows it to
-`N`). Returns the moment-attached `ProductStage`.
+`IncomeShock ∘ DefaultChoice ∘ DebtReset ∘ Receipt ∘ ConsumptionSavings ∘ Readmission`.
+The within-period chain is the `examples/default` chain verbatim (the
+file/credit-market mechanics are identical); the hump earnings `y(age)` arrive
+in `env` and the finite horizon is the driver's age-indexed `env` path. The
+block reports `mean_assets` and `excluded_rate` on the measure entering the
+period, and on the default choice's own entering measure the filing mass
+`filed` and the good-standing pool `good`, so the driver's filing hazard is a
+single division per age.
 """
 function lmt_household(p = lmt_params)
     layout = GriddedLayout(
         :wealth => GriddedContinuous(p.a_min, p.a_max, p.N_a; spacing = :linear),
         :income => Discrete(p.ε_grid),
         :status => Discrete([1, 2]),   # 1 = good standing, 2 = excluded / just filed
-        :age    => Discrete([1]),
     )
 
-    shock = MarkovStage(layout; axis = :income, transition_matrix = p.P_ε)
+    shock = MarkovStage(layout; axis = :income, transition_matrix = p.P_ε')
 
     # DefaultChoice: a good-standing household chooses repay (stay 1, score 0)
     # or file (→ 2, score −χ); an excluded household is gated to stay excluded.
-    excl_gate(before, after) = before == 1 ? true : after == 2
-    default = DefaultStage(layout; default_penalty = p.χ, avail = excl_gate) # defaults: (; axis = :status, default_index = 2)
+    # The stage emits the mass that files (`status 1 → 2`) and the good pool.
+    excl_gate(; before, after) = before == 1 ? true : after == 2
+    default = with_moments(DefaultStage(layout; default_penalty = p.χ, avail = excl_gate);
+        filed = at_start((; status, status_next) ->
+            status == 1 && status_next == 2 ? 1.0 : 0.0),
+        good  = at_start((; status) -> status == 1 ? 1.0 : 0.0))
 
     # DebtReset: an excluded / filing household carries zero assets (debt
     # discharged); a good-standing repayer keeps `a`.
@@ -157,18 +163,16 @@ function lmt_household(p = lmt_params)
 
     savings = ConsumptionSavingsStage(layout;
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)),
+        utility = (; c) -> u_crra(c, Val(p.σ)),
         axis    = :wealth)
 
     # Readmission: an excluded household regains good standing next period w.p.
     # ψ; a good-standing household stays good. `T[from, to]` is row-stochastic.
     readmit = MarkovStage(layout; axis = :status,
-        transition_matrix = [1.0 0.0; p.ψ (1 - p.ψ)])
+        transition_matrix = [1.0 0.0; p.ψ (1 - p.ψ)]')
 
-    age_chain = shock ∘ default ∘ reset ∘ receipt ∘ savings ∘ readmit
-    hh = replicate_age(age_chain, p.N; axis = :age)
-    return define_moments!(hh;
-        mean_assets   = at_end(integrand = :wealth, reduce = sum),
-        excluded_rate = at_end(integrand = (; status) -> status == 2 ? 1.0 : 0.0, reduce = sum),
+    return with_moments(shock ∘ default ∘ reset ∘ receipt ∘ savings ∘ readmit;
+        mean_assets   = at_start(:wealth),
+        excluded_rate = at_start((; status) -> status == 2 ? 1.0 : 0.0),
     )
 end

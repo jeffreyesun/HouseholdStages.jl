@@ -30,7 +30,7 @@
 #
 # EXACTLY the entropic certainty equivalent with multiplier θ = |ε|. Robustness
 # "comes for free" as the soft-MIN member of the very same log-sum-exp that
-# gives logit discrete choice at ε>0 (see EXAMPLES.md §7). The household
+# gives logit discrete choice at ε>0 (see the sign readings in STAGES.md). The household
 # block is three existing library stages, no bespoke stage rolled here —
 #
 #     RobustExpectation ∘ Receipt ∘ ConsumptionSavings
@@ -97,7 +97,8 @@ The risk-sensitive expectation over next-period income is a `LogitChoiceStage`
 on the `:income` axis with `cost_matrix = −ε·log P_y` and `ε = −θ`: this makes
 `exp(−C/ε) = P_y`, so the logit log-sum-exp backward reduces to the entropic
 certainty equivalent `−θ·log Σ_j P_y[i,j]·exp(−V_end[j]/θ)`. Three existing
-stages, no bespoke household stage. `θ` large ⇒ ordinary expectation.
+stages, no bespoke household stage. `θ` large ⇒ ordinary expectation. The
+savings policy is tabulated on its start layout as `b_next`.
 """
 function hansen_sargent_household(p = hansen_sargent_params; θ::Float64 = 1.0)
     layout = GriddedLayout(
@@ -108,62 +109,43 @@ function hansen_sargent_household(p = hansen_sargent_params; θ::Float64 = 1.0)
     ε = -θ                                                       # ε < 0 ⇒ soft-MIN / robustness
     robust_expectation = LogitChoiceStage(layout;
         axis        = :income,
-        cost_matrix = -ε .* log.(p.P_y),                         # C = −ε·log P_y  ⇒  exp(−C/ε) = P_y
+        cost_matrix = (-ε .* log.(p.P_y))',                         # C = −ε·log P_y  ⇒  exp(−C/ε) = P_y
         ε           = ε)
     receipt = IncomeStage(layout)                                # default (1+r)·wealth + w·income
     savings = ConsumptionSavingsStage(layout;
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)))
+        utility = (; c) -> u_crra(c, Val(p.σ)))
+    savings = with_moments(savings; b_next = policy((; wealth_next) -> wealth_next))
 
     hh = robust_expectation ∘ receipt ∘ savings
-    return define_moments!(hh; mean_wealth = at_end(integrand = :wealth, reduce = sum))
+    return moments_at_end(hh; mean_wealth = :wealth)
 end
 
 """
 Reference NON-robust household: the same block with the robust expectation
-replaced by an ordinary `MarkovStage(:income, P_y)`. Used only to confirm that
-the robust chain at large `θ` reproduces the ordinary-expectation steady state
-— both are library-stage compositions.
+replaced by an ordinary `MarkovStage(:income, P_y)`. It confirms that the robust
+chain at large `θ` reproduces the ordinary-expectation steady state, and, given
+a robust savings policy `robust_bprime` tabulated on the savings start layout,
+emits `E_ref_bprime`: that policy averaged under the reference distribution
+entering the savings choice, after the reference income shock and receipt.
 """
-function reference_household(p = hansen_sargent_params)
+function reference_household(p = hansen_sargent_params; robust_bprime = nothing)
     layout = GriddedLayout(
         :wealth => GriddedContinuous(p.w_min, p.w_max, p.N_w; spacing = :log),
         :income => Discrete(p.y_grid),
     )
 
-    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y)
+    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y')
     receipt = IncomeStage(layout)
     savings = ConsumptionSavingsStage(layout;
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)))
+        utility = (; c) -> u_crra(c, Val(p.σ)))
+    robust_bprime === nothing || (savings = with_moments(savings;
+        E_ref_bprime = at_start((; cell) -> robust_bprime[cell.wealth, cell.income])))
 
     hh = shock ∘ receipt ∘ savings
-    return define_moments!(hh; mean_wealth = at_end(integrand = :wealth, reduce = sum))
+    return moments_at_end(hh; mean_wealth = :wealth)
 end
 
 "Env for the fixed-`r` partial-equilibrium experiment: gross return `r`, wage `w`."
 hansen_sargent_env(p = hansen_sargent_params) = (; r = p.r, w = p.w)
-
-
-# Policy extraction (reporting only — outside the block) #
-#-------------------------------------------------------#
-
-"""
-Recover the chosen next-period wealth VALUES `b'(wealth, income)` from a solved
-household. The savings leaf is the `ContinuousArgmaxStage` inside
-`ConsumptionSavingsStage` on the `:wealth` axis (the unique `(N_w,
-n_income)`-shaped policy-bearing leaf — the `LogitChoiceStage` income leaf also
-carries a policy, sized `(n_income, …)`, so we select by shape); its policy
-holds the chosen next-wealth values directly. This is a distribution-free read
-of the savings policy, used to show the precautionary tilt cleanly (the
-own-measure stationary mean wealth couples the policy with the worst-case
-forward measure; see steady_state.jl).
-"""
-function hansen_sargent_savings_policy(hh, p = hansen_sargent_params)
-    n_y   = length(p.y_grid)
-    leaves = filter(s -> !(s isa HouseholdStages.ChainStage) &&
-                         hasmethod(HouseholdStages.policy, Tuple{typeof(s)}),
-                    collect(hh.buffer.stages))
-    savings = only(filter(s -> size(HouseholdStages.policy(s)) == (p.N_w, n_y), leaves))
-    return HouseholdStages.policy(savings)                   # (wealth, income) → next-wealth value
-end

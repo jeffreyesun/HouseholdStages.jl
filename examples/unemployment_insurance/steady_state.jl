@@ -21,7 +21,7 @@ function ui_steady_state(p = ui_params; verbosity = 1)
     hh  = ui_household(p)
     env = ui_env(p)
     res = solve_steady_state_given_env!(hh, env)
-    m   = compute_moments(hh, res.Λ, env)
+    m   = res.moments
 
     gap = 1 / p.β - 1 - p.r
 

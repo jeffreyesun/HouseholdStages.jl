@@ -6,7 +6,7 @@
 # workers choose a location under a fixed + variable moving cost; because
 # location wages multiply individual ability, the gain from moving to a
 # high-wage location rises with ability — so migration SELECTS on ability.
-# This is the catalog's exact block — a discrete location choice whose
+# The block is a discrete location choice whose
 # destination value is a `UtilityStage` reading `wage × ability` — assembled
 # as a pure `∘`-composition, in time order:
 #
@@ -87,7 +87,7 @@ function bryan_morten_household(p = params)
     )
 
     migrate = MigrationStage(layout;                              # defaults: (; axis = :location)
-        migration_cost = migration_cost_matrix(p),
+        migration_cost = migration_cost_matrix(p)',
         ε              = p.ε)
     flow = UtilityStage(layout;
         utility = (; location, ability, env) -> begin
@@ -101,14 +101,13 @@ function bryan_morten_household(p = params)
     at_loc(loc) = (; location) -> location == loc ? 1.0 : 0.0
     # City population restricted to a given ability type (selection diagnostic).
     city_of(a)  = (; location, ability) -> (location == :city && ability == a) ? 1.0 : 0.0
-    return define_moments!(hh;
-        pop_rural  = at_end(integrand = at_loc(:rural), reduce = sum),
-        pop_town   = at_end(integrand = at_loc(:town),  reduce = sum),
-        pop_city   = at_end(integrand = at_loc(:city),  reduce = sum),
-        city_lo    = at_end(integrand = city_of(p.ability[1]), reduce = sum),
-        city_mid   = at_end(integrand = city_of(p.ability[2]), reduce = sum),
-        city_hi    = at_end(integrand = city_of(p.ability[3]), reduce = sum),
-    )
+    return moments_at_end(hh;
+        pop_rural  = at_loc(:rural),
+        pop_town   = at_loc(:town),
+        pop_city   = at_loc(:city),
+        city_lo    = city_of(p.ability[1]),
+        city_mid   = city_of(p.ability[2]),
+        city_hi    = city_of(p.ability[3]))
 end
 
 

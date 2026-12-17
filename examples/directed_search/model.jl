@@ -115,23 +115,23 @@ function directed_search_household(p = directed_search_params)
 
     # (1) Directed search: a logit over submarkets. The unemployed aim freely at a
     # flat cost; the employed pay +Inf to switch (keep their current job's wage).
-    # The cost matrix is C[origin_submarket, dest_submarket]; it varies along the
+    # The cost matrix is C[dest_submarket, origin_submarket]; it varies along the
     # :employment dep (the choice axis is the two positional dims, so :employment
     # is the only kwarg). The fill-prob/wage tradeoff is NOT here — it is in V_end.
     n_sub = length(p.wages)
     free   = [i == j ? 0.0 : p.search_cost for i in 1:n_sub, j in 1:n_sub]   # unemployed: aim anywhere
     locked = [i == j ? 0.0 : Inf          for i in 1:n_sub, j in 1:n_sub]    # employed: stay put
-    search_cost(; employment) = employment == :emp ? locked : free
+    search_cost(; employment) = employment == :emp ? locked' : free'   # C[dest, origin]
     search = DirectedSearchStage(layout;
         search_cost = search_cost, ε = p.ε)   # defaults: (; axis = :submarket)
 
     # (2) Matching: a Markov draw on :employment whose transition varies along
     # :submarket. Unemployed → employed w.p. f(w_submarket); employed → unemployed
-    # w.p. p.sep. T[from, to] is row-stochastic with from,to ∈ {unemp=1, emp=2}.
+    # w.p. p.sep. K[to, from] is column-stochastic with to,from ∈ {unemp=1, emp=2}.
     function match_transition(; submarket)
         f = fill_prob(submarket, p)
-        return [1 - f          f;          # unemp → (stay unemp, match)
-                p.sep    1 - p.sep]         # emp   → (separate, keep job)
+        return [1 - f     p.sep;          # to unemp: (from unemp stay, from emp separate)
+                    f   1 - p.sep]        # to emp:   (from unemp match, from emp keep job)
     end
     matching = MarkovStage(layout; axis = :employment, transition_matrix = match_transition)
 
@@ -145,15 +145,14 @@ function directed_search_household(p = directed_search_params)
     # (4) Savings on the wealth grid.
     savings = ConsumptionSavingsStage(layout;   # defaults: (; axis = :wealth)
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)))
+        utility = (; c) -> u_crra(c, Val(p.σ)))
 
     hh = search ∘ matching ∘ receipt ∘ savings
-    return define_moments!(hh;
-        mean_wealth = at_end(integrand = :wealth, reduce = sum),
-        unemp_rate  = at_end(
-            integrand = (; employment) -> employment == :unemp ? 1.0 : 0.0, reduce = sum),
+    return with_moments(moments_at_end(hh;
+        mean_wealth = :wealth,
+        unemp_rate  = (; employment) -> employment == :unemp ? 1.0 : 0.0,
         # ∫ w · 1{employed} dΛ — divide by employment rate downstream for the mean wage.
-        wage_bill   = at_end(
-            integrand = (; employment, submarket) -> employment == :emp ? submarket : 0.0, reduce = sum),
-    )
+        wage_bill   = (; employment, submarket) -> employment == :emp ? submarket : 0.0);
+        unemp_by_sub = at_start((; employment) -> employment == :unemp ? 1.0 : 0.0; by = :submarket),
+        emp_by_sub   = at_start((; employment) -> employment == :emp ? 1.0 : 0.0; by = :submarket))
 end

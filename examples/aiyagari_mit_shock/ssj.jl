@@ -48,7 +48,7 @@
 # 6e-4 relative across `h ∈ [1e-5, 1e-4]`. Run at the package solver defaults instead, the same
 # call returns 660.12 from a cold warm start and 442.09 from a converged one — same call, same
 # `h`, differing only in the buffers it inherited: noise of about the right magnitude, not a
-# derivative. Which is why the driver runs those re-solves at `SS_PRECONDITION_TOL` and not at the
+# derivative. Which is why the driver runs those re-solves at `SS_TOL` and not at the
 # solver's defaults.
 
 include("transition.jl")          # pulls in model.jl and mit_steady_state
@@ -59,6 +59,10 @@ using Printf
 # responds to hits the `O(ε/h)` floor at a much larger `h`, and these values are `:r`'s.
 const SSJ_H     = 1e-5
 const SS_GRAD_H = 3e-5
+
+# The tolerance a derivative's steady-state re-solve wants: tight enough that the linearization
+# point is a converged Λ rather than the tâtonnement's own coarse one.
+const SS_TOL          = 1e-11
 
 """
 Run the household layer's sequence-space and steady-state derivative services at the pre-shock
@@ -79,18 +83,19 @@ function ssj_demo(; T_horizon::Int = 30, p = mit_shock_params,
     # The tâtonnement above stops at its own aggregate `rtol` and leaves its inner solves at the
     # package defaults. The drivers do this for themselves; this call is for the step that does not.
     ss_ss = solve_steady_state_given_env!(hh, env_ss;
-                                          vfi_tol    = HouseholdStages.SS_PRECONDITION_TOL,
-                                          lambda_tol = HouseholdStages.SS_PRECONDITION_TOL)
+                                          vfi_tol    = SS_TOL,
+                                          lambda_tol = SS_TOL)
     V_ss, Λ_ss = ss_ss.V, ss_ss.Λ
 
-    # 2. Expectation vectors for the K_supplied integrand
+    # 2. Expectation vectors of the K_supplied moment, ℰ_1 … ℰ_{T-1}: seeded by pulling the moment's
+    #    integrand back to the block's start, then recurred by 𝐊ᵀ
     verbose && println("\nRunning expectation_vectors over $T_horizon periods…")
-    𝓔 = expectation_vectors(hh, cell -> cell.wealth, T_horizon)
+    𝓔 = expectation_vectors(hh, :K_supplied, T_horizon)
     if verbose
         println("  produced $(length(𝓔)) expectation arrays of shape $(size(𝓔[1])).")
-        println("  ⟨𝓔[t], Λ_ss⟩ for t = 0..min(5, T_horizon-1):")
-        for t in 1:min(6, T_horizon)
-            @printf "    t = %d: %.4f\n" (t-1) sum(𝓔[t] .* Λ_ss)
+        println("  ⟨𝓔[t], Λ_ss⟩ for t = 1..min(5, T_horizon-1):")
+        for t in 1:min(5, length(𝓔))
+            @printf "    t = %d: %.4f\n" t sum(𝓔[t] .* Λ_ss)
         end
     end
 
@@ -120,7 +125,7 @@ function ssj_demo(; T_horizon::Int = 30, p = mit_shock_params,
     # 4. The permanent-shock comparative static, the one :fd-only service
     verbose && println("\nComputing the steady-state gradient (:fd only — see the header)…")
     ∂ss = compute_steady_state_gradient(hh, env_ss; pair..., h = SS_GRAD_H)
-    verbose && @printf "  ∂K_supplied/∂r = %.4f  (h = %.0e, re-solved to %.0e)\n" ∂ss[(:r, :K_supplied)] SS_GRAD_H HouseholdStages.SS_PRECONDITION_TOL
+    verbose && @printf "  ∂K_supplied/∂r = %.4f  (h = %.0e, re-solved to %.0e)\n" ∂ss[(:r, :K_supplied)] SS_GRAD_H SS_TOL
 
     return (; K_ss, V_ss, Λ_ss, env_ss,
              𝓔, J, J_fd, gap, ∂ss)

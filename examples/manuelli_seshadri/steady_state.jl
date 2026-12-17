@@ -3,52 +3,43 @@
 ######################################################################
 
 # Partial equilibrium (the wage is exogenous), so there is no market to clear. The
-# solve is the life-cycle solve itself: a finite-horizon backward induction over the
-# single `CapitalInvestmentStage` block, then a forward cohort sweep. Both are DRIVER logic
-# — the schooling→work phase switch is threaded through `env` here via `env_at_age`,
-# never inside a household stage. This is the `examples/human_capital` driver with a
-# phase-dependent env; the schooling corner is env, not a new stage.
+# solve is the life-cycle solve itself, run by the exported transition-path solver
+# `solve_transition_given_env_path!` along the age-indexed env path: a finite-horizon
+# backward induction over the single `ArgmaxStage(:h) ∘ TimeDiscountingStage` block,
+# then a forward cohort sweep. The schooling→work phase switch is threaded through
+# `env` here via `env_at_age`, never inside a household stage. This is the
+# `examples/human_capital` driver with a phase-dependent env; the schooling corner is
+# env, not a new stage.
 
 include("model.jl")
 
 using Printf
 
 """
-Solve the Manuelli–Seshadri multi-stage human-capital life cycle by finite-horizon
-backward induction + forward cohort simulation. Returns the age profile of mean
-human capital (`mean_h_by_age`), the gross-investment and earnings profiles, the
-phase boundary, the lifetime cross-section `Λ_panel` (`N_h × N_age`), the per-age
-value arrays `V_by_age`, and the human-capital grid.
+Solve the Manuelli–Seshadri multi-stage human-capital life cycle with the exported
+transition-path solver along the age-indexed env path: finite-horizon backward
+induction from the zero terminal continuation, then a forward cohort from a unit
+point mass born at h0. Returns the age profile of mean human capital
+(`mean_h_by_age`, the block's `at_start` moment at each age), the gross-investment and
+earnings profiles, the phase boundary, the lifetime cross-section `Λ_panel`
+(`N_h × N_age`), the per-age value arrays `V_by_age`, and the human-capital grid.
 """
 function manuelli_seshadri_life_cycle(p = manuelli_seshadri_params; verbosity = 1)
     hh     = manuelli_seshadri_household(p)
-    h_axis = GriddedContinuous(p.h_min, p.h_max, p.N_h)
-    h_grid = collect(Float64, axisvalues(h_axis))
+    h_grid = collect(Float64, axis_grid(start_layout(hh), :h))
 
-    env_at(t) = env_at_age(t, p)
+    env_path = [env_at_age(t, p) for t in 1:p.N_age]
 
-    # Backward induction: V_by_age[t] is the value at the START of age t; terminal
-    # continuation past the last age is zero.
-    V_by_age = Vector{Array{Float64}}(undef, p.N_age)
-    V_next   = zeros(p.N_h)
-    for t in p.N_age:-1:1
-        V_next      = copy(backward!(hh, V_next, env_at(t)))
-        V_by_age[t] = V_next
-    end
+    # Backward from zero continuation past the last age; one unit point mass born at h0.
+    i0  = argmin(abs.(h_grid .- p.h0))
+    Λ_0 = zeros(p.N_h); Λ_0[i0] = 1.0
+    res = solve_transition_given_env_path!(hh, env_path; Λ_0, V_T = zeros(p.N_h))
+    (; V_path, Λ_path, moments_path) = res
 
-    # Forward cohort: a unit point mass born at h0, pushed age 1 … N_age. Re-seating
-    # the age-t policy with a cheap re-backward guarantees the right push each age.
-    i0      = argmin(abs.(h_grid .- p.h0))
-    Λ       = zeros(p.N_h); Λ[i0] = 1.0
-    Λ_panel = zeros(p.N_h, p.N_age)
-    for t in 1:p.N_age
-        Λ_panel[:, t] = Λ
-        backward!(hh, t < p.N_age ? V_by_age[t + 1] : zeros(p.N_h), env_at(t))
-        Λ = copy(forward!(hh, Λ))
-    end
-
-    mean_h_by_age   = vec(sum(h_grid .* Λ_panel; dims = 1))
-    earn_by_age     = [env_at(t).earn * mean_h_by_age[t] for t in 1:p.N_age]
+    V_by_age      = V_path[1:p.N_age]                       # value at the start of each age
+    Λ_panel       = reduce(hcat, Λ_path[1:p.N_age])         # cross-section at the start of each age
+    mean_h_by_age = [m.mean_h for m in moments_path]
+    earn_by_age   = [m.mean_earnings for m in moments_path]
     # Gross investment implied by the realized h-path: i_t = h_{t+1} − (1−δ)h_t.
     invest_by_age   = [t < p.N_age ? max(mean_h_by_age[t + 1] - (1 - p.δ) * mean_h_by_age[t], 0.0) : 0.0
                        for t in 1:p.N_age]

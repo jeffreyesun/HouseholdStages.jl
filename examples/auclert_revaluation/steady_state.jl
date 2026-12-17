@@ -7,8 +7,7 @@
 #   1. STEADY STATE. With `q = q_last` the `AssetPriceChangeStage` is inert,
 #      so the model is the plain Bewley/Aiyagari fixed point. A single
 #      `solve_steady_state_given_env!` confirms the block solves and the
-#      revaluation stage does nothing at the SS (the consistency check the
-#      channel must pass).
+#      revaluation stage does nothing at the SS.
 #
 #   2. REVALUATION DEMONSTRATION (custom outer-loop snippet). The channel
 #      lives OUT of steady state, at `q ≠ q_last`. We take the stationary
@@ -16,23 +15,18 @@
 #        (a) report the aggregate balance-sheet revaluation transfer
 #            `∫ (q − q_last)·wealth dΛ_ss = (q − q_last)·A_mean` — the Fisher
 #            redistribution to asset holders from a price move; and
-#        (b) run ONE backward+forward pass of the chain at the perturbed `q`
+#        (b) run ONE period of the chain at the perturbed `q`
 #            (re-seating policy at the new price, pushing `Λ_ss` one period)
 #            and compare next-period mean wealth against the same pass at the
 #            unperturbed price, isolating the revaluation leg.
 #
-# Both use only the public stage verbs (`backward!`, `forward!`) and the SS
-# moment — no new stage, no reaching into kernel internals.
+# Both read the block's `A_mean` moment — the one-period passes through
+# `solve_transition_given_env_path!` — no new stage, no reaching into kernel
+# internals.
 
 include("model.jl")
 
 using Printf
-
-"Mean wealth `∫ wealth dΛ` for a distribution on the household block's end layout."
-function mean_wealth(hh, Λ)
-    cells = cell_array(end_layout(hh))
-    return sum(getproperty.(cells, :wealth) .* Λ)
-end
 
 """
 Solve the Auclert SS (`q = q_last`, revaluation inert), then demonstrate the
@@ -52,8 +46,7 @@ function auclert_revaluation_demo(p = auclert_params; dq = 0.05, verbosity = 1)
     env_ss = auclert_env(p)                       # q = q_last = 1.0
     res    = solve_steady_state_given_env!(hh, env_ss)
     (; V, Λ, history) = res
-    A_mean = compute_moments(hh, Λ, env_ss).A_mean
-    w_ss   = mean_wealth(hh, Λ)
+    A_mean = res.moments.A_mean
 
     # 2a. Analytic aggregate revaluation transfer at q ≠ q_last #
     #----------------------------------------------------------#
@@ -64,15 +57,13 @@ function auclert_revaluation_demo(p = auclert_params; dq = 0.05, verbosity = 1)
     # 2b. One-pass perturbed vs unperturbed forward of Λ_ss #
     #------------------------------------------------------#
     # Unperturbed reference pass (q = q_last, revaluation off).
-    backward!(hh, V, env_ss)
-    Λ_next_ref = forward!(hh, copy(Λ))
-    w_next_ref = mean_wealth(hh, Λ_next_ref)
+    w_next_ref = solve_transition_given_env_path!(hh, [env_ss];
+        Λ_0 = copy(Λ), V_T = V).moments_path[1].A_mean
 
     # Perturbed pass (q ≠ q_last, revaluation on) from the SAME Λ_ss and V.
     env_pert = auclert_env(p; q = q, q_last = q_last)
-    backward!(hh, V, env_pert)
-    Λ_next_pert = forward!(hh, copy(Λ))
-    w_next_pert = mean_wealth(hh, Λ_next_pert)
+    w_next_pert = solve_transition_given_env_path!(hh, [env_pert];
+        Λ_0 = copy(Λ), V_T = V).moments_path[1].A_mean
 
     Δw_next = w_next_pert - w_next_ref
 
@@ -83,7 +74,6 @@ function auclert_revaluation_demo(p = auclert_params; dq = 0.05, verbosity = 1)
         @printf "  ΣΛ                       = %.6f\n" sum(Λ)
         @printf "  V finite                 = %s\n"  all(isfinite, V)
         @printf "  aggregate wealth A_mean  = %.4f\n" A_mean
-        @printf "  SS mean wealth (check)   = %.4f\n" w_ss
         @printf "  -- revaluation at q = q_last·(1+%.0f%%) = %.4f --\n" 100dq q
         @printf "  analytic transfer (q−q_last)·A_mean = %.4f\n" analytic_revaluation
         @printf "  Δ next-period mean wealth (pert−ref) = %.4f\n" Δw_next

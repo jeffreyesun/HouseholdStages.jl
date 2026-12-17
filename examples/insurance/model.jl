@@ -20,7 +20,7 @@
 #                  insurance coverage; `θ = 1` fully insures (stay on the
 #                  no-loss kernel), `θ = 0` is uninsured exposure. The closed
 #                  form is `V = K_B·V + c*(K_A·V − K_B·V)` (Fenchel conjugate
-#                  of the premium) — see `src/stages/derived/lottery_mixing.jl`.
+#                  of the premium) — see `src/stages/primitive/mixing.jl`.
 # `Receipt`      — `WealthChangeStage` `a ↦ (1+r)·a + w·y` (cash-on-hand x):
 #                  return on the post-loss asset stock plus labour income.
 # `ConsumptionSavings` — `ConsumptionSavingsStage` picks next-period wealth
@@ -99,7 +99,8 @@ end
 
 """
 Build the insurance household block `IncomeShock ∘ Insurance ∘ Receipt ∘ ConsumptionSavings`, with
-`mean_wealth = ∫ wealth dΛ` attached. The insurance stage sits on beginning-of-period asset wealth,
+`mean_wealth = ∫ wealth dΛ` attached and the mixing leaf reporting its seated coverage `θ*` as the
+`coverage` policy. The insurance stage sits on beginning-of-period asset wealth,
 before receipt: the loss hits the asset stock, and the post-receipt gather lifts the savings-floor
 `-Inf` away from the mixing closed form.
 """
@@ -111,18 +112,19 @@ function insurance_household(p = insurance_params)
         :income => Discrete(p.y_grid),
     )
 
-    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y)
+    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y')
     receipt = IncomeStage(layout) # defaults: (; axis = :wealth)
-    insurance = RetentionStage(layout; axis = :wealth,
-        exit_kernel    = loss_kernel(w_grid, p.loss_factor),            # K_B: the loss; K_A = I (stay)
-        cost_curvature = p.cost_curvature)
+    insurance = with_moments(RetentionStage(layout; axis = :wealth,
+            exit_kernel    = loss_kernel(w_grid, p.loss_factor)',        # K_B: the loss; K_A = I (stay)
+            cost_scale     = inv(p.cost_curvature));
+        coverage = policy((; cell) -> cell.θstar))                       # θ*(wealth, income)
     savings = ConsumptionSavingsStage(layout;
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)),
-    ) # defaults: (; axis = :wealth, utility_axes = nothing, skip_monotonicity_check = false)
+        utility = (; c) -> u_crra(c, Val(p.σ)),
+    ) # defaults: (; axis = :wealth, skip_monotonicity_check = false)
 
     hh = shock ∘ insurance ∘ receipt ∘ savings
-    return define_moments!(hh; mean_wealth = at_end(integrand = :wealth, reduce = sum))
+    return moments_at_end(hh; mean_wealth = :wealth)
 end
 
 

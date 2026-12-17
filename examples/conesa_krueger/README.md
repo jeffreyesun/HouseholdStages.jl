@@ -5,52 +5,53 @@ Security Reform with Heterogeneous Agents": an `N`-period household that saves
 against a hump-shaped earnings profile and persistent income risk, embedded in
 an unfunded pay-as-you-go (PAYG) social security system. Working-age agents pay
 a flat payroll tax `τ` on labor earnings; retirees draw a flat benefit `b`. The
-household block is the **same `replicate_age(…)` of existing stages** as
-`examples/life_cycle` — **no bespoke household stage** — with the social-security
+household block is a `∘`-composition of existing stages with age carried as a
+full state axis — **no bespoke household stage** — with the social-security
 wedge riding the receipt closure.
 
 ## Household block
 
 ```
-replicate_age( IncomeShock ∘ Receipt+SS ∘ ConsumptionSavings , N; axis = :age )
+IncomeShock ∘ Receipt+SS ∘ ConsumptionSavings ∘ AdvanceAgeStage ∘ EntryStage
 ```
 
 | stage | library stage | does |
 |---|---|---|
-| `replicate_age(…, N; axis=:age)` | `ProductStage` | stack `N` age-slices on the `:age` axis |
 | `IncomeShock` | `MarkovStage` | persistent earnings risk on the `:income` axis |
-| `Receipt+SS` | `WealthChangeStage` | `b ↦ (1+r)·b + (1−τ)·y(age)·ε + benefit` |
+| `Receipt+SS` | `WealthChangeStage` | `b ↦ (1+r)·b + (1−τ)·y(age)·ε + benefit(age)` |
 | `ConsumptionSavings` | `ConsumptionSavingsStage` | pick next wealth `b'`, `c = x − b'`, CRRA |
+| `AdvanceAgeStage` | `AdvanceAgeStage` | age every household one level; the oldest cohort leaves the population |
+| `EntryStage` | `EntryStage` | inject the newborn cohort at age 1 |
 
 The social-security tax/benefit is **not a new stage** — it is the receipt
-`WealthChangeStage` closure reading the net wage `(1−τ)·y(age)` and the benefit
-`b` out of the per-age `env`. A worker (`age ≤ retire_age`) pays the payroll tax
-and earns the hump wage; a retiree has zero labor earnings and draws the flat
-benefit. Age-dependence rides `env` because the `:age` axis is a size-1
-singleton inside each `replicate_age` component (exactly how `life_cycle`
-threads its hump `y(age)`).
+`WealthChangeStage` closure reading the agent's age. A worker (`age ≤
+retire_age`) pays the payroll tax and earns the hump wage; a retiree has zero
+labor earnings and draws the flat benefit.
 
-## Why a finite-horizon driver, plus a PAYG balance loop
+## The finite-horizon OLG solve
 
-An OLG model is **not** a stationary steady state. A `ProductStage`'s own
-`backward!` runs each age-slice independently; it does not thread age-`(a+1)`'s
-continuation into age-`a`. So `steady_state.jl` rolls (plain example outer-loop
-logic, the same status as a tatonnement):
+`AdvanceAgeStage` ages every household and drops the oldest cohort;
+`EntryStage` injects the next newborn cohort (zero wealth, ergodic income, unit
+mass) at age 1. The block's stationary distribution is therefore the life-cycle
+cross-section: one unit cohort at every age. `solve_steady_state_given_env!`
+solves `V` and `Λ` together — `V` is the finite-horizon backward induction
+(death of the oldest cohort ends the recursion; no bequest) and `Λ` is each
+age's cohort distribution — so the ordinary stationary solve is the OLG
+steady state, with no driver-side age sweep.
 
-1. **Backward induction.** With no bequest (`V_{N+1} = 0`), sweep `a = N…1`,
-   feeding age-`(a+1)`'s continuation into age-`a`'s component.
-2. **Forward cohort simulation.** A unit cohort of newborns (zero wealth,
-   ergodic income) is pushed `a = 1…N`; each age-slice carries unit mass.
-3. **PAYG budget balance.** The unfunded benefit `b` is pinned by
-   `b · (#retired cohorts) = τ · (aggregate labor earnings)`. Because `b` enters
-   retirees' receipt, this is a fixed point: re-run the backward+forward pass,
-   update `b = τ·E / R`, iterate to convergence. (Labor supply is inelastic and
-   earnings are exogenous, so `E` is independent of `b` and the loop converges
-   essentially one-shot — but it is a genuine balance condition, run as written.)
-   Pass `balance = false` to fix `b` at `b0` for pure partial equilibrium.
+## The PAYG balance loop
 
-No new stage, kernel, or per-cell logic is introduced — only existing stages'
-`backward!` / `forward!` verbs, age-by-age, plus the SS clearing loop.
+On top of the household block the unfunded benefit `b` is pinned by
+
+```
+b · (#retired cohorts) = τ · (aggregate labor earnings).
+```
+
+Because `b` enters retirees' receipt, this is a fixed point: re-solve the block,
+update `b = τ·E / R`, iterate to convergence. (Labor supply is inelastic and
+earnings are exogenous, so `E` is independent of `b` and the loop converges
+essentially one-shot — but it is a genuine balance condition, run as written.)
+Pass `balance = false` to fix `b` at `b0` for pure partial equilibrium.
 
 ## Equilibrium
 

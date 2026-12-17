@@ -6,8 +6,8 @@
 # life is a luxury good: with curved (CRRA, σ>1) consumption utility the marginal
 # utility of an extra unit of consumption falls as people get richer, so trading
 # consumption for additional life-years — i.e. health/survival — becomes
-# relatively more attractive. This is the Hall–Jones (2007) mechanism. The catalog
-# marks it ◐ because the headline is a CALIBRATION result that lives in the flow
+# relatively more attractive. This is the Hall–Jones (2007) mechanism. The headline
+# result is a CALIBRATION result that lives in the flow
 # closures (the value-of-life flow + CRRA curvature), not in any structural
 # primitive: the *model* is just `examples/health` extended with a wealth/
 # consumption margin and a value-of-life flow, all from existing stages.
@@ -113,24 +113,26 @@ Build the Hall–Jones health-spending household block via the auxiliary-choice-
 pattern (existing stages only, NO bespoke stage). Health spending is financed from
 wealth (a `WealthChangeStage` debit), so it competes with consumption; a
 value-of-life flow in the consumption utility makes survival a luxury good. Returns
-the chain with `frac_alive`, `mean_health`, `mean_wealth` moments attached.
+the chain with end-side `frac_alive`, `mean_health`, `mean_wealth` moments and the
+start-side `alive_at_start`, `health_at_start`, `wealth_at_start` ones the cohort
+driver reads per age.
 """
 function hall_jones_household(p = hall_jones_params)
     hgrid = collect(range(p.h_min, p.h_max; length = p.N_h))
     axes_base = (:wealth => GriddedContinuous(p.w_min, p.w_max, p.N_w; spacing = :log),
                  :health => GriddedContinuous(hgrid),
                  :alive  => Discrete([1, 0]))
-    block = GriddedLayout(axes_base..., :hc => Discrete([1]))            # singleton aux
+    layout = GriddedLayout(axes_base..., :hc => Discrete([1]))            # singleton aux
     full  = GriddedLayout(axes_base..., :hc => Discrete(collect(1:p.N_h)))
 
     # Income receipt: cash-on-hand. Single labour productivity p.y; the income
     # LEVEL is set by env.w (swept in steady_state.jl for the Hall–Jones result).
-    receipt = WealthChangeStage(block; axis = :wealth,
+    receipt = WealthChangeStage(layout; axis = :wealth,
         wealth_post = (; wealth, env) -> (1 + p.r) * wealth + env.w * p.y)
 
     # Choose next health h' onto the auxiliary axis (reward 0; benefit via
     # continuation, cost via downstream debit).
-    choose = ArgmaxStage(block, full; axis = :hc, reward = zeros(p.N_h, 1))
+    choose = ArgmaxStage(layout, full; axis = :hc, reward = zeros(p.N_h, 1))
 
     # Debit the medical cost from wealth — this couples health to the budget.
     debit = WealthChangeStage(full; axis = :wealth,
@@ -144,19 +146,21 @@ function hall_jones_household(p = hall_jones_params)
 
     # Consume from post-medical wealth. Period utility = CRRA(c) + value-of-life
     # flow while alive (zero when dead, so dead cells carry zero value).
-    consume = ConsumptionSavingsStage(block; β = p.β, axis = :wealth,
-        utility_axes = (:alive,),
-        utility = (cell, c) -> cell.alive == 1 ? u_crra(c, Val(p.σ)) + p.vsl : 0.0)
+    consume = ConsumptionSavingsStage(layout; β = p.β, axis = :wealth,
+        utility = (; c, alive) -> alive == 1 ? u_crra(c, Val(p.σ)) + p.vsl : 0.0)
 
     # Survive on the CHOSEN health; dead absorbing.
     survival_T(h) = [hj_survival_prob(h, p)  1 - hj_survival_prob(h, p);
                      0.0                     1.0]
-    survive = MarkovStage(block; axis = :alive,
-        transition_matrix = (; health) -> survival_T(health))
+    survive = MarkovStage(layout; axis = :alive,
+        transition_matrix = (; health) -> survival_T(health)')
 
     hh = receipt ∘ choose ∘ debit ∘ commit ∘ forget ∘ consume ∘ survive
-    return define_moments!(hh;
-        frac_alive  = at_end(integrand = (; alive) -> alive == 1 ? 1.0 : 0.0,            reduce = sum),
-        mean_health = at_end(integrand = (; alive, health) -> alive == 1 ? health : 0.0, reduce = sum),
-        mean_wealth = at_end(integrand = (; alive, wealth) -> alive == 1 ? wealth : 0.0, reduce = sum))
+    return with_moments(hh;
+        frac_alive      = at_end((; alive) -> alive == 1 ? 1.0 : 0.0),
+        mean_health     = at_end((; alive, health) -> alive == 1 ? health : 0.0),
+        mean_wealth     = at_end((; alive, wealth) -> alive == 1 ? wealth : 0.0),
+        alive_at_start  = at_start((; alive) -> alive == 1 ? 1.0 : 0.0),
+        health_at_start = at_start((; alive, health) -> alive == 1 ? health : 0.0),
+        wealth_at_start = at_start((; alive, wealth) -> alive == 1 ? wealth : 0.0))
 end

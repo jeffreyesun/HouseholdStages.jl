@@ -108,45 +108,51 @@ function ilut_schneider_household(p = ilut_schneider_params; θ::Float64 = 1.0)
     ε = -θ                                                        # ε < 0 ⇒ soft-MIN / worst-case
     ambiguity = LogitChoiceStage(layout;
         axis        = :z,
-        cost_matrix = -ε .* log.(p.P_z),                          # C = −ε·log P_z ⇒ exp(−C/ε) = P_z
+        cost_matrix = (-ε .* log.(p.P_z))',                          # C = −ε·log P_z ⇒ exp(−C/ε) = P_z
         ε           = ε)
     income_draw = MarkovStage(layout; axis = :income,
-        transition_matrix = (; z) -> income_law(p, z))
+        transition_matrix = (; z) -> income_law(p, z)')
     receipt = IncomeStage(layout)
-    savings = ConsumptionSavingsStage(layout;
+    savings = with_moments(ConsumptionSavingsStage(layout;
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)))
+        utility = (; c) -> u_crra(c, Val(p.σ)));
+        b_next  = policy((; wealth_next) -> wealth_next))
 
     hh = ambiguity ∘ income_draw ∘ receipt ∘ savings
-    return define_moments!(hh;
-        mean_wealth     = at_end(integrand = :wealth, reduce = sum),
-        recession_share = at_end(integrand = (; z) -> z == Z_RECESSION ? 1.0 : 0.0, reduce = sum))
+    return moments_at_end(hh;
+        mean_wealth     = :wealth,
+        recession_share = (; z) -> z == Z_RECESSION ? 1.0 : 0.0)
 end
 
 """
 Reference NON-ambiguous household: the aggregate cycle is an ordinary
 `MarkovStage(:z, P_z)` instead of the worst-case `LogitChoiceStage`. Supplies
-the θ→∞ cross-check and the reference cycle distribution. A library-stage
-composition, like the ambiguous block.
+the θ→∞ cross-check and the reference cycle distribution. Given an ambiguous
+savings policy `robust_bprime` tabulated on the savings start layout, it emits
+`E_ref_bprime`: that policy averaged under the reference distribution entering
+the savings choice, after the reference cycle, income draw and receipt. A
+library-stage composition, like the ambiguous block.
 """
-function ilut_schneider_reference(p = ilut_schneider_params)
+function ilut_schneider_reference(p = ilut_schneider_params; robust_bprime = nothing)
     layout = GriddedLayout(
         :wealth => GriddedContinuous(p.w_min, p.w_max, p.N_w; spacing = :log),
         :z      => Discrete(p.z_grid),
         :income => Discrete(p.y_grid),
     )
-    cycle = MarkovStage(layout; axis = :z, transition_matrix = p.P_z)
+    cycle = MarkovStage(layout; axis = :z, transition_matrix = p.P_z')
     income_draw = MarkovStage(layout; axis = :income,
-        transition_matrix = (; z) -> income_law(p, z))
+        transition_matrix = (; z) -> income_law(p, z)')
     receipt = IncomeStage(layout)
     savings = ConsumptionSavingsStage(layout;
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)))
+        utility = (; c) -> u_crra(c, Val(p.σ)))
+    robust_bprime === nothing || (savings = with_moments(savings;
+        E_ref_bprime = at_start((; cell) -> robust_bprime[cell.wealth, cell.z, cell.income])))
 
     hh = cycle ∘ income_draw ∘ receipt ∘ savings
-    return define_moments!(hh;
-        mean_wealth     = at_end(integrand = :wealth, reduce = sum),
-        recession_share = at_end(integrand = (; z) -> z == Z_RECESSION ? 1.0 : 0.0, reduce = sum))
+    return moments_at_end(hh;
+        mean_wealth     = :wealth,
+        recession_share = (; z) -> z == Z_RECESSION ? 1.0 : 0.0)
 end
 
 "Env for the fixed-`r` partial-equilibrium experiment: gross return `r`, wage `w`."
@@ -157,17 +163,8 @@ ilut_schneider_env(p = ilut_schneider_params) = (; r = p.r, w = p.w)
 #-------------------------------------------------------#
 
 """
-Recover the chosen next-period wealth VALUES `b'(state)` from a solved
-household — the unique `(N_w, n_z·n_income)`-shaped policy-bearing leaf (the
-savings `ContinuousArgmaxStage`), whose policy holds the chosen next-wealth
-values directly. Used for the distribution-free precautionary statistic in
-`steady_state.jl`.
+The chosen next-period wealth VALUES `b'(state)` of a solved household: the
+savings stage's `b_next` policy, tabulated on its start layout. Used for the
+distribution-free precautionary statistic in `steady_state.jl`.
 """
-function ilut_schneider_savings_policy(hh, p = ilut_schneider_params)
-    n_other = length(p.z_grid) * length(p.y_grid)
-    leaves = filter(s -> !(s isa HouseholdStages.ChainStage) &&
-                         hasmethod(HouseholdStages.policy, Tuple{typeof(s)}),
-                    collect(hh.buffer.stages))
-    savings = only(filter(s -> length(HouseholdStages.policy(s)) == p.N_w * n_other, leaves))
-    return HouseholdStages.policy(savings)
-end
+ilut_schneider_savings_policy(hh) = policies(hh).b_next

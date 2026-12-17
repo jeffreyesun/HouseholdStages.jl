@@ -21,7 +21,7 @@ function regime_switching_steady_state(p = regime_switching_params; verbosity = 
     hh  = regime_switching_household(p)
     env = regime_switching_env(p)
     res = solve_steady_state_given_env!(hh, env)
-    m   = compute_moments(hh, res.Λ, env)
+    m   = res.moments
 
     # Ergodic recession share of the regime chain alone, for cross-check.
     π_regime = let T = p.P_regime, π = [0.5, 0.5]

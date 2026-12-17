@@ -24,13 +24,12 @@
 #
 #     u_crra(c, σ) + χ · u_crra(b', σ_w)
 #
-# On the `:wealth` axis the saving choice is `b' = cell.wealth − c`
-# (post-receipt cash-on-hand minus consumption), so the bequest/wealth term
-# is `χ · u_crra(cell.wealth − c, σ_w)`, read straight off `cell` and `c`.
-# `u_crra` masks any argument `≤ 0` to `-Inf`, so the `b' ≤ 0` corner is
-# guarded automatically (consuming all cash-on-hand is feasible only when it
-# also satisfies the savings stage's own `c > 0` mask). No extra
-# `utility_axes` are needed — wealth lives on the savings axis itself.
+# On the `:wealth` axis the saving choice is `b' = after` (the chosen destination on
+# the wealth grid), so the bequest/wealth term is `χ · u_crra(after, σ_w)`, read off
+# the pairwise reward's `after`. `u_crra` masks any argument `≤ 0` to `-Inf`, so the
+# `b' ≤ 0` corner is guarded automatically (consuming all cash-on-hand is feasible
+# only when it also satisfies the savings payoff's own `c > 0` mask). The payoff is a
+# pairwise reward precisely so this term can name the chosen holding.
 #
 # Stationarity. The WIU motive pushes the agent to save even at a low return,
 # so the patience condition `r < 1/β − 1` is necessary but not by itself
@@ -72,11 +71,11 @@ const wiu_params = WIUParams()
 
 """
 Build the moment-attached wealth-in-utility household block
-`IncomeShock ∘ IncomeReceipt ∘ ConsumptionSavingsStage`. The savings
-closure's `cell.wealth − c` is the chosen next-period wealth `b'`, so the
-additive felicity term `χ·u_crra(b', σ_w)` turns the Aiyagari spine into the
+`IncomeShock ∘ IncomeReceipt ∘ (ContinuousArgmaxStage ∘ TimeDiscountingStage)`. The
+pairwise reward's `after` is the chosen next-period wealth `b'`, so the additive
+felicity term `χ·u_crra(b', σ_w)` turns the Aiyagari spine into the
 "capitalist spirit" model. Attaches the aggregate-wealth moment
-`K_supplied = ∫ wealth dΛ`.
+`K_supplied = ∫ wealth dΛ` and the mass at the top wealth node `top_mass`.
 """
 function wiu_household(p = wiu_params)
     layout = GriddedLayout(
@@ -84,20 +83,24 @@ function wiu_household(p = wiu_params)
         :income => Discrete(p.y_grid),
     )
 
-    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y)
+    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y')
     receipt = IncomeStage(layout)            # (1+r)·b + w·y
-    savings = ConsumptionSavingsStage(layout;
-        β       = p.β,
-        # WIU felicity: consumption utility + direct taste for next-period
-        # wealth b' = cell.wealth − c. u_crra masks b' ≤ 0 to -Inf.
-        utility = (cell, c) ->
-            u_crra(c, Val(p.σ)) + p.χ * u_crra(cell.wealth - c, Val(p.σ_w)),
-    )
+    # WIU felicity: consumption utility + direct taste for next-period wealth b'.
+    # The pairwise reward is the consumption-savings payoff expanded so `after`
+    # (= b') is visible; u_crra masks b' ≤ 0 to -Inf.
+    savings = ContinuousArgmaxStage(layout; axis = :wealth,
+        reward = (; before, after) -> begin
+            c = before - after
+            c > 0 || return typemin(Float64)
+            u_crra(c, Val(p.σ)) + p.χ * u_crra(after, Val(p.σ_w))
+        end) ∘
+        TimeDiscountingStage(layout; β = p.β)
 
-    hh = shock ∘ receipt ∘ savings
-    return define_moments!(hh;
-        K_supplied = at_end(integrand = :wealth, reduce = sum),
-    )
+    hh    = shock ∘ receipt ∘ savings
+    w_top = last(axis_grid(layout, :wealth))
+    return moments_at_end(hh;
+        K_supplied = :wealth,
+        top_mass   = (; wealth) -> wealth == w_top ? 1.0 : 0.0)
 end
 
 

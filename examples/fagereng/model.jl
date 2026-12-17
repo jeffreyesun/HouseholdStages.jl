@@ -36,8 +36,8 @@
 # heterogeneity in the MEAN return across people, so the return must read the
 # `:rtype` axis. A `WealthChangeStage` does exactly that: its `wealth_post`
 # closure reads any layout axis, so `b' ↦ R(rtype)·b'` carries the per-type
-# return cleanly and faithfully. (Catalog §2: "the return process is the
-# model's, not the package's".) `R(rtype)` is supplied via `env`, so the
+# return cleanly and faithfully. (The return process is the
+# model's, not the package's.) `R(rtype)` is supplied via `env`, so the
 # heterogeneous and homogeneous-baseline calibrations are a pure `env` swap —
 # the household block is identical for both.
 #
@@ -95,8 +95,9 @@ const fagereng_params = FagerengParams()
 """
 Build the Fagereng household block
 `ReturnType ∘ IncomeShock ∘ Receipt ∘ ConsumptionSavings ∘ ReturnReceipt`,
-with `mean_wealth = ∫ wealth dΛ` attached. Five existing stages, no bespoke
-household stage. The persistent return heterogeneity rides the final
+with the wealth mean and second moment, the wealth marginal, and the mass and
+wealth held by return type attached as moments. Five existing stages, no
+bespoke household stage. The persistent return heterogeneity rides the final
 `WealthChangeStage` (`ReturnReceipt`), whose closure reads the `:rtype` axis
 and maps it to the type's gross return `R(rtype)` supplied via `env`.
 """
@@ -107,13 +108,13 @@ function fagereng_household(p = fagereng_params)
         :rtype  => Discrete(p.rtype_labels),
     )
 
-    rtype_shock  = MarkovStage(layout; axis = :rtype,  transition_matrix = p.P_rtype)
-    income_shock = MarkovStage(layout; axis = :income, transition_matrix = p.P_y)
+    rtype_shock  = MarkovStage(layout; axis = :rtype,  transition_matrix = p.P_rtype')
+    income_shock = MarkovStage(layout; axis = :income, transition_matrix = p.P_y')
     receipt = WealthChangeStage(layout;                                        # cash-on-hand x = a + w·y
         wealth_post = (; wealth, income, env) -> wealth + env.w * income)
     savings = ConsumptionSavingsStage(layout;
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)))
+        utility = (; c) -> u_crra(c, Val(p.σ)))
     # Type-specific gross return on saved wealth: b' ↦ R(rtype)·b'. The closure
     # reads the persistent :rtype axis (the grid value 1.0/2.0 is the type
     # label) and looks up that type's return in env.R_by_type.
@@ -121,7 +122,12 @@ function fagereng_household(p = fagereng_params)
         wealth_post = (; rtype, wealth, env) -> env.R_by_type[Int(rtype)] * wealth)
 
     hh = rtype_shock ∘ income_shock ∘ receipt ∘ savings ∘ return_receipt
-    return define_moments!(hh; mean_wealth = at_end(integrand = :wealth, reduce = sum))
+    return with_moments(hh;
+        mean_wealth    = at_end(:wealth),
+        mean_wealth2   = at_end((; wealth) -> wealth^2),
+        wealth_marg    = at_end(1.0; by = :wealth),
+        wealth_by_type = at_end(:wealth; by = :rtype),
+        mass_by_type   = at_end(1.0; by = :rtype))
 end
 
 

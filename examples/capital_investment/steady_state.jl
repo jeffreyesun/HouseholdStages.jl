@@ -33,11 +33,11 @@ function capital_investment_steady_state(p = capital_investment_params; verbosit
     k_vals = getfield.(cells, :k)
     z_vals = getfield.(cells, :z)
 
-    m         = compute_moments(hh, Λ, env)
-    k_marg    = vec(sum(Λ; dims = 2))                 # marginal distribution over k
-    z_marg    = vec(sum(Λ; dims = 1))                 # marginal distribution over z
+    m         = res.moments
+    k_marg    = m.k_mass                             # marginal distribution over k
+    z_marg    = m.z_mass                             # marginal distribution over z
     # Mean capital conditional on each profitability state (the k–z policy in the cross-section).
-    mean_k_by_z = vec(sum(k_vals .* Λ; dims = 1)) ./ max.(z_marg, eps())
+    mean_k_by_z = m.k_by_z ./ max.(z_marg, eps())
     z_axis      = z_vals[1, :]
 
     # Spread of the k-marginal: number of grid points carrying mass, and the

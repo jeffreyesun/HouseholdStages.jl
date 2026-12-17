@@ -11,34 +11,33 @@
 #
 #     b · (#retired cohorts) = τ · (aggregate labor earnings).
 #
-# The household block is the SAME `replicate_age(…)` of existing stages as
-# `examples/life_cycle`, with **no bespoke household stage** — the social
-# security tax/benefit rides the receipt `WealthChangeStage` closure, which
-# reads the SS rule (net wage, benefit) out of the per-age `env`:
+# The household block carries the age structure as a full `:age` axis and has
+# **no bespoke household stage** — the social security tax/benefit rides the
+# receipt `WealthChangeStage` closure, which reads the agent's age:
 #
-#     replicate_age( IncomeShock ∘ Receipt+SS ∘ ConsumptionSavings , N; axis = :age )
+#     IncomeShock ∘ Receipt+SS ∘ ConsumptionSavings ∘ AdvanceAgeStage ∘ EntryStage
 #
 #   IncomeShock  — `MarkovStage` on the income axis (persistent earnings risk).
-#   Receipt+SS   — `WealthChangeStage` `b ↦ (1+r)·b + (1−τ)·y(age)·ε + benefit`.
+#   Receipt+SS   — `WealthChangeStage` `b ↦ (1+r)·b + (1−τ)·y(age)·ε + benefit(age)`.
 #                  A worker pays the payroll tax `τ` on labor earnings
 #                  `y(age)·ε` and draws no benefit; a retiree has no labor
-#                  earnings (`y=0`) and draws the flat benefit `b`. Both the
-#                  net wage and the benefit arrive through the per-age `env`
-#                  (the `:age` axis is a size-1 singleton inside each
-#                  `replicate_age` component, so age-dependence is threaded
-#                  by the driver's `env_age(a)`, exactly as life_cycle does
-#                  with the hump `y(age)`).
+#                  earnings (`y=0`) and draws the flat benefit `b`.
 #   ConsumptionSavings — `ConsumptionSavingsStage` picks next-period wealth
 #                  `b'` on the wealth grid; `c = x − b'`.
+#   AdvanceAgeStage — moves every household up one age level; the oldest
+#                  cohort leaves the population (no survival risk: every
+#                  household lives the full horizon).
+#   EntryStage   — injects each period's newborn cohort at age 1: zero wealth,
+#                  the ergodic income draw, mass one.
 #
-# What is example-side (and allowed): (i) the FINITE-HORIZON DRIVER — a
-# `ProductStage`'s own `backward!` runs each age-slice independently and
-# does NOT thread age-(a+1)'s continuation into age a, so the life-cycle
-# solve is a custom backward-sweep + forward-cohort driver in
-# `steady_state.jl` (copied from life_cycle); and (ii) the PAYG
-# BUDGET-BALANCE fixed point on the benefit `b` (a plain outer loop, the
-# same status as a tatonnement on K̄). Prices `r`, `w` and the earnings
-# profile are exogenous (partial equilibrium); the SS system clears.
+# The stationary distribution of the block is the life-cycle cross-section:
+# one unit cohort at each age, aged by `AdvanceAgeStage` and replaced at the
+# bottom by `EntryStage`. `solve_steady_state_given_env!` therefore solves the
+# whole OLG household: `V` is the finite-horizon backward induction (death at
+# the top ends the recursion) and `Λ` is the cohort cross-section. On top of
+# the block the unfunded system must balance, a plain outer loop on the
+# benefit `b` (the same status as a tatonnement on K̄). Prices `r`, `w` and the
+# earnings profile are exogenous (partial equilibrium).
 
 using HouseholdStages
 
@@ -105,37 +104,56 @@ function income_stationary(p = conesa_krueger_params)
     return π ./ sum(π)
 end
 
+"""
+The newborn cohort's start-of-period law at age 1: zero wealth (the first
+wealth-grid point), the ergodic income draw `income_stationary(p)`, and mass
+one. Every other age is empty — the newborn enters through `EntryStage` and is
+aged by `AdvanceAgeStage`.
+"""
+function newborn_distribution(p = conesa_krueger_params)
+    g = zeros(p.N_w, length(p.ε_grid), p.N)
+    g[1, :, 1] .= income_stationary(p)
+    return g
+end
+
 
 # Household chain assembly #
 #--------------------------#
 
 """
-The Conesa–Krueger OLG household block: `replicate_age(IncomeShock ∘ Receipt+SS ∘
-ConsumptionSavings, N; axis = :age)` with a `mean_wealth` moment attached. The
-`:age` axis enters the layout as a size-1 singleton; `replicate_age` grows it to
-`N`, one slice per age.
+The Conesa–Krueger OLG household block: `IncomeShock ∘ Receipt+SS ∘
+ConsumptionSavings ∘ AdvanceAgeStage ∘ EntryStage` over the `(wealth, income,
+age)` layout. `AdvanceAgeStage` ages every household and drops the oldest
+cohort; `EntryStage` injects the newborn cohort at age 1 with
+`newborn_distribution`. The stationary distribution is the life-cycle
+cross-section. Moments: mean wealth and mean productivity by age, each paired
+with the cohort entering its age; the savings policy is tabulated on its start
+layout as `b_next`.
 """
 function conesa_krueger_household(p = conesa_krueger_params)
     layout = GriddedLayout(
         :wealth => GriddedContinuous(p.w_min, p.w_max, p.N_w; spacing = :log),
         :income => Discrete(p.ε_grid),
-        :age    => Discrete([1]),
+        :age    => Discrete(collect(1:p.N)),
     )
 
-    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_ε)
-    # Receipt with the PAYG social-security wedge. `env.netwage = (1−τ)·y(age)`
-    # is the post-tax wage per efficiency unit for a worker (0 for a retiree),
-    # and `env.benefit` is the flat SS benefit for a retiree (0 for a worker);
-    # both are seated per age by the driver's `env_age(a)`.
+    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_ε')
+    # Receipt with the PAYG social-security wedge: a worker earns the post-tax
+    # wage `(1−τ)·y(age)·ε` and draws no benefit; a retiree has no labor
+    # earnings and draws the flat benefit `env.benefit`.
     receipt = WealthChangeStage(layout;
-        wealth_post = (; wealth, income, env) ->
-            (1 + env.r) * wealth + env.netwage * income + env.benefit) # defaults: (; axis = :wealth)
+        wealth_post = (; wealth, income, age, env) ->
+            (1 + env.r) * wealth +
+            (age > p.retire_age ? env.benefit : (1 - p.τ) * age_earnings(age, p) * income))
+    # defaults: (; axis = :wealth, skip_monotonicity_check = false)
     savings = ConsumptionSavingsStage(layout;
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)),
-    ) # defaults: (; axis = :wealth, utility_axes = nothing, skip_monotonicity_check = false)
+        utility = (; c) -> u_crra(c, Val(p.σ)))
+    savings = with_moments(savings; b_next = policy((; wealth_next) -> wealth_next))
+    aging   = AdvanceAgeStage(layout; absorb_top = false)
+    entry   = EntryStage(layout; entry = newborn_distribution(p))
 
-    age_chain = shock ∘ receipt ∘ savings
-    hh = replicate_age(age_chain, p.N; axis = :age)
-    return define_moments!(hh; mean_wealth = at_end(integrand = :wealth, reduce = sum))
+    return with_moments(shock ∘ receipt ∘ savings ∘ aging ∘ entry;
+        mean_wealth       = at_start(:wealth; by = :age),
+        mean_productivity = at_start(:income; by = :age))
 end

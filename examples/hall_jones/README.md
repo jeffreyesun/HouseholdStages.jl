@@ -30,10 +30,10 @@ Time order (`∘` runs the left stage first), auxiliary-choice-axis pattern:
   the chosen `h'`, dead absorbing.
 
 No bespoke stage. The medical-cost debit and the value-of-life flow are economic
-data fed to existing stages; the finite-horizon cohort sweep and the income sweep
-are driver logic.
+data fed to existing stages; the finite-horizon cohort pass runs through
+`solve_transition_given_env_path!` and the income sweep is driver logic.
 
-## Why ◐ (calibration, not structure)
+## What lies in the calibration, not the structure
 
 The headline is a **calibration result living in the flow closures** — the
 value-of-life flow `vsl`, the CRRA curvature `σ>1`, and a survival technology

@@ -42,7 +42,7 @@ function ks_steady_state(p = ks_params;
                                           V_init = V, Λ_init = Λ)
         (; V, Λ, history) = res; (; vfi_iters, lambda_iters) = history
 
-        K_supplied = compute_moments(hh, Λ, env).K_supplied
+        K_supplied = res.moments.K_supplied
         K_err = abs(K_supplied - K) / K
         push!(residual_history, K_err)
         iterations += 1

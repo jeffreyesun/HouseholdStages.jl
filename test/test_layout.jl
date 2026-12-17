@@ -49,7 +49,7 @@ end
         :income => Discrete([0.5, 1.0, 1.5]),
         :loc    => Discrete([:NYC, :LA]),
     )
-    @test length(layout) == 3
+    @test HouseholdStages.naxes(layout) == 3
     @test axisnames(layout) === (:wealth, :income, :loc)
     @test layout_size(layout) == (8, 3, 2)
     @test axis_grid(layout, :income) == [0.5, 1.0, 1.5]
@@ -89,19 +89,7 @@ end
     end
 end
 
-@testset "layout — cells iteration eltype is concrete NamedTuple per leaf type" begin
-    # All-Float64 layout: cell values should be NamedTuple of Floats.
-    layout = GriddedLayout(
-        :a => GriddedContinuous([0.0, 1.0]),
-        :b => Discrete([10.0, 20.0]),
-    )
-    for (idx, cell) in cells(layout)
-        @test idx isa NamedTuple{(:a, :b), <:NTuple{2, Int}}
-        @test cell isa NamedTuple{(:a, :b), <:NTuple{2, Float64}}
-    end
-end
-
-@testset "layout — cells iteration is type-stable" begin
+@testset "layout — cells iteration is type-stable: concrete NamedTuple per leaf type" begin
     layout = GriddedLayout(
         :x => GriddedContinuous([0.0, 0.5, 1.0]),
         :y => Discrete([:A, :B]),
@@ -117,4 +105,15 @@ end
     end
     @inferred f(it)
     @test f(it) ≈ 3.0  # (0.0 + 0.5 + 1.0) * 2
+
+    # The same property read off the iterate itself, on an all-Float64 layout: index and cell
+    # are concrete NamedTuples in each leaf's own value type.
+    floats = GriddedLayout(
+        :a => GriddedContinuous([0.0, 1.0]),
+        :b => Discrete([10.0, 20.0]),
+    )
+    for (idx, cell) in cells(floats)
+        @test idx isa NamedTuple{(:a, :b), <:NTuple{2, Int}}
+        @test cell isa NamedTuple{(:a, :b), <:NTuple{2, Float64}}
+    end
 end

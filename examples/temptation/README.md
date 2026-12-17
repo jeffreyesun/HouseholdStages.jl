@@ -10,7 +10,7 @@ u(c) + w(c) − max_{c̃ feasible} w(c̃)
 bracket `w(c) − max_{c̃} w(c̃) ≤ 0` is the self-control cost of resisting the
 most tempting feasible option.
 
-## Why this is a clean ✅ (corner temptation = closed-form constant shift)
+## Why the build is exact (corner temptation = closed-form constant shift)
 
 If the temptation utility `w` is **monotone increasing** in consumption, the
 most-tempting feasible option is to consume everything this period — i.e.
@@ -28,7 +28,7 @@ shift**: it lowers the within-period value `V` (the self-control cost is real)
 *without* distorting the policy that maximises `u(c) + w(c)`. That is exactly
 the Gul–Pesendorfer solution, and it is time-consistent.
 
-The model catalog flags general temptation as ◐ because the temptation `max`
+General temptation is intricate because the temptation `max`
 ranges over the *same* feasible set as the choice (a shared-feasible-set
 coupling). **That caveat dissolves under monotone `w`**: the max collapses to
 the single corner `b' = b_min`, a closed form in the origin cash-on-hand, so
@@ -48,11 +48,16 @@ constant:
 
 ```julia
 b_min = w_min   # borrowing floor = grid floor
-utility = (cell, c; env) ->
-    u_crra(c, Val(σ)) + λ * u_crra(c, Val(σ_t)) - λ * u_crra(cell.wealth - b_min, Val(σ_t))
+savings = ContinuousArgmaxStage(layout; axis = :wealth,
+    reward = (; before, after) -> begin
+        c = before - after
+        c > 0 || return typemin(Float64)
+        u_crra(c, Val(σ)) + λ * u_crra(c, Val(σ_t)) - λ * u_crra(before - b_min, Val(σ_t))
+    end) ∘ TimeDiscountingStage(layout; β)
 ```
 
-No new stage, no extra `utility_axes`. `u_crra` masks `c ≤ 0` to `-Inf`; the
+No new stage — the savings choice is a `ContinuousArgmaxStage ∘ TimeDiscountingStage`
+whose pairwise reward reads cash-on-hand as `before`. `u_crra` masks `c ≤ 0` to `-Inf`; the
 constant peak term is always finite because post-receipt `m > b_min`.
 
 ## Effect: temptation reduces saving

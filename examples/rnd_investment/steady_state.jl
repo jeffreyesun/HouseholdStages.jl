@@ -33,10 +33,10 @@ function rnd_investment_steady_state(p = rnd_investment_params; verbosity = 1)
     k_vals = getfield.(cells, :knowledge)
     s_vals = getfield.(cells, :shock)
 
-    m      = compute_moments(hh, Λ, env)
-    k_marg = vec(sum(Λ; dims = 2))                    # marginal over knowledge
-    s_marg = vec(sum(Λ; dims = 1))                    # marginal over the demand shock
-    mean_k_by_s = vec(sum(k_vals .* Λ; dims = 1)) ./ max.(s_marg, eps())
+    m      = res.moments
+    k_marg = m.k_marg                         # marginals of the block's end measure
+    s_marg = m.s_marg
+    mean_k_by_s = m.k_by_shock ./ max.(s_marg, eps())
     s_axis      = s_vals[1, :]
 
     occupied = count(>(1e-10), k_marg)

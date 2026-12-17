@@ -42,7 +42,7 @@ function bfm_steady_state(p = params;
             solve_steady_state_given_env!(hh, env) :
             solve_steady_state_given_env!(hh, env; V_init = V, Λ_init = Λ)
         (; V, Λ) = res
-        moments = compute_moments(hh, Λ, env)
+        moments = res.moments
 
         pop  = [moments.pop_south, moments.pop_midtown, moments.pop_heights]
         rich = [moments.rich_south, moments.rich_midtown, moments.rich_heights]

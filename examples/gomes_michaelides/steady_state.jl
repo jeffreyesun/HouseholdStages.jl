@@ -6,26 +6,13 @@
 # and the participation cost are exogenous, so there is no outer tatonnement.
 # The product is block-diagonal across preference types, so the STANDARD
 # `solve_steady_state_given_env!` runs directly on the moment-attached
-# ChainStage, each type's slice converging independently. All example-side work
-# is reporting: pulling each type's seated risky-share policy `θ*(x)` from its
-# `GaussianLoadingStage` leaf and computing participation rates (the fraction of
-# mass with `θ* > 0`) per type and across the wealth distribution.
+# ProductStage, each type's slice converging independently. All example-side work
+# is reporting: the participation moments — the mass with `θ* > 0` — per type and
+# by wealth, and the seated risky-share policy `θ*(x)` as `res.policies.share`.
 
 include("model.jl")
 
 using Printf
-
-"""
-The per-type seated risky-share policy `θ*(x)`. Navigates the solved product:
-the moment-wrapped ChainStage holds the `ProductStage` (stage 1); its bundled
-components are the per-type Merton blocks; each block's `GaussianLoadingStage` leaf
-is its LAST stage, whose `policy` is the seated `θ*(x)` on `(wealth, income)`.
-"""
-function gm_share_policies(hh, nptype)
-    prod   = hh.buffer.stages[1]                                   # the ProductStage
-    blocks = prod.buffer.components                                # per-type Merton blocks
-    return [HouseholdStages.policy(blocks[i].buffer.stages[end])[:, :, 1] for i in 1:nptype]
-end
 
 """
 Solve the Gomes–Michaelides `:ptype`-product household at the fixed env and
@@ -39,25 +26,24 @@ function gm_steady_state(p = gm_params; verbosity = 1)
 
     res = solve_steady_state_given_env!(hh, env)
     (; V, Λ, history) = res
+    m = res.moments
 
     nθ      = length(p.σ_grid)
-    θ       = gm_share_policies(hh, nθ)                            # θ[i] :: (N_w, n_income)
-    mean_w  = compute_moments(hh, Λ, env).mean_wealth
+    θ       = [res.policies.share[:, :, i] for i in 1:nθ]          # θ[i] :: (N_w, n_income)
+    mean_w  = m.mean_wealth
 
     # Per-type mass, participation rate, and conditional mean share #
     #--------------------------------------------------------------#
-    type_mass = [sum(Λ[:, :, i])                                            for i in 1:nθ]
-    part_mass = [sum(Λ[:, :, i] .* (θ[i] .> 0))                             for i in 1:nθ]
+    type_mass = m.type_mass
+    part_mass = m.part
     part_rate = part_mass ./ type_mass
-    cond_share = [let m = Λ[:, :, i] .* (θ[i] .> 0)
-                      sum(m) > 0 ? sum(θ[i] .* m) / sum(m) : 0.0
-                  end for i in 1:nθ]
+    cond_share = [part_mass[i] > 0 ? m.part_theta[i] / part_mass[i] : 0.0 for i in 1:nθ]
 
     # Participation across the wealth distribution (pooled over types/income) #
     #------------------------------------------------------------------------#
     # Marginal-over-wealth mass and participating mass at each wealth grid point.
-    mass_w = [sum(Λ[j, :, :])                                               for j in 1:p.N_w]
-    part_w = [sum(sum(Λ[j, :, i] .* (θ[i][j, :] .> 0)) for i in 1:nθ)       for j in 1:p.N_w]
+    mass_w = m.mass_by_wealth
+    part_w = m.part_by_wealth
 
     # Three equal-mass wealth bins (terciles of the cross-section by wealth).
     cum   = cumsum(mass_w) ./ sum(mass_w)

@@ -1,8 +1,8 @@
 # Gaussian / variance rational inattention — savings + attention
 
-An incomplete-markets savings household that **also chooses the dispersion of its next-period wealth
-state at an information cost** — the Sims (2003) / Maćkowiak–Wiederholt (2009) variance-RI reading.
-The within-period problem is **four existing `HouseholdStages` stages, no bespoke household stage** —
+An incomplete-markets savings household that **also chooses how precisely it tracks its next-period
+wealth, at an information cost** — the Sims (2003) Gaussian rational-inattention reading. The
+within-period problem is **four existing `HouseholdStages` stages, no bespoke household stage** —
 the demonstration this example exists for (Part 3: literature household blocks expressible from the
 library alone).
 
@@ -17,27 +17,26 @@ IncomeShock ∘ Receipt ∘ ConsumptionSavings ∘ Attention
 | stage | library stage | does |
 |---|---|---|
 | `IncomeShock` | `MarkovStage` | draw next income on the `:income` axis |
-| `Receipt` | `WealthChangeStage` | `b ↦ (1+r) b + w·y` |
+| `Receipt` | `IncomeStage` | `b ↦ (1+r) b + w·y` |
 | `ConsumptionSavings` | `ConsumptionSavingsStage` | pick next wealth `b'`, `c = b_in − b'`, CRRA utility |
-| `Attention` | `MeanPreservingSpreadStage` | pick the continuous dispersion `θ ∈ [0, θ_max]` of a Gaussian mean-preserving spread of `b'` (sd `θ`, clamped) at cost `c(θ) = λ·θ²` |
+| `Attention` | `MeanPreservingSpreadStage` | pick the sd `θ ∈ (0, θ_max]` of the noise in where `b'` lands, at cost `λ·log(θ_max/θ)` |
 
 `MeanPreservingSpreadStage` is the continuous variance/MPS primitive (`O(n_w)`, no θ-axis): per cell
 it solves the smooth Gaussian-spread objective for `θ*` (internal scan + Newton), seats the per-cell
-optimal `θ*(x)`, and pushes mass through the chosen
-mean-preserving spread. `θ = 0` is **perfect attention** (no noise, no cost); larger `θ` is a noisier
-signal about the state. The cost `c(θ) = λ·θ²` is a **stand-in for `λ·KL(θ)`** — a quadratic
-placeholder for the information cost, not a literal Shannon mutual-information term.
+optimal `θ*(x)`, and pushes mass through the chosen mean-preserving spread.
 
-## Why θ\* is interior (the economics)
+The information cost is the Shannon mutual information of a Gaussian signal: tracking wealth to
+within sd `θ`, against a prior sd `θ_max`, costs `λ` per nat. Perfect attention (`θ → 0`) costs
+without bound and no attention (`θ = θ_max`) is free, so the chosen noise `θ*` rises with `λ`. A
+household trades the loss from noise, which grows with the curvature of its continuation value,
+against that cost.
 
-A pure mean-preserving spread on a globally concave continuation always picks `θ = 0` (Jensen, plus a
-positive cost). The bite here is the **borrowing constraint**: for poor, near-constrained households
-the continuation value in wealth is locally **convex** (a low draw is floored at the constraint, a
-high draw escapes it), so a small dispersion carries option value. The quadratic information cost
-`λ·θ²` then disciplines how much is taken. The result is a sensible attention gradient — `θ*` high for
-the constrained poor, `→ 0` for the wealthy — and `θ*` falls everywhere as `λ` rises. This is the
-classic option-value-of-risk-near-a-constraint mechanism standing in for the RI signal-precision
-choice; it gives a non-degenerate, interpretable policy from library stages alone.
+## The borrowing constraint's floor
+
+Noise that would carry wealth below the borrowing constraint is floored at it, so near the constraint
+dispersion is partly a free put: at small `λ` the poorest choose more noise than the middle of the
+wealth grid, and the floor adds to the wealth households carry beyond what they chose to save. A prior sd of
+`θ_max = 0.1` keeps that addition to about 0.35% of mean income; the driver reports it.
 
 ## Equilibrium
 
@@ -51,5 +50,7 @@ impatience (`β·(1+r) < 1`) give a stationary wealth distribution.
 julia --project=. examples/rational_inattention/steady_state.jl
 ```
 
-Reports mass conservation, mean wealth, the attention (dispersion) policy range, and the **RI
-comparative static**: mean chosen `θ*` falls monotonically as the information cost `λ` rises.
+At the default `λ = 1e-4` the stationary distribution conserves mass and mean wealth is about 1.93,
+of which the floor adds 0.0035. The cell-mean `θ*` is 0.026; the poorest tenth of the wealth grid
+chooses 0.056 and the richest tenth 0.040. Mean chosen noise rises from 0.012 to 0.099 as `λ` rises
+from `1e-5` to `1e-2`, reaching the prior sd, while the floor's addition stays below 0.004.

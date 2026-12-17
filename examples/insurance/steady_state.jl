@@ -21,9 +21,9 @@ the stationary `(V, Λ)`, the `mean_wealth` moment, and the coverage policy summ
 function insurance_steady_state(p = insurance_params; env = insurance_env(p), verbosity = 1)
     hh  = insurance_household(p)
     res = solve_steady_state_given_env!(hh, env)
-    m   = compute_moments(hh, res.Λ, env)
+    m   = res.moments
 
-    θ = HouseholdStages.policy(hh.buffer.stages[2])        # the Insurance (MixingStage) leaf
+    θ = res.policies.coverage                # the Insurance (MixingStage) leaf, θ*(wealth, income)
     cov_lo, cov_hi, cov_mean = minimum(θ), maximum(θ), sum(θ) / length(θ)
 
     if verbosity > 0

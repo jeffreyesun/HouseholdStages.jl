@@ -91,23 +91,21 @@ function auclert_household(p = auclert_params)
         :income => Discrete(p.y_grid),
     )
 
-    shock     = MarkovStage(layout; axis = :income, transition_matrix = p.P_y)
+    shock     = MarkovStage(layout; axis = :income, transition_matrix = p.P_y')
     # Fisher/balance-sheet revaluation: wealth ↦ wealth + (q − q_last)·wealth.
     # (`AssetPriceChangeStage` would be the convenience call, but its
     # holdings == wealth case hits a duplicate-axis bug — see header note.)
     revalue   = WealthChangeStage(layout;
         wealth_post = (; wealth, env) -> wealth + (env.q - env.q_last) * wealth)
-    receipt   = IncomeStage(layout;
-        wealth_post = (; wealth, income, env) -> (1 + env.r) * wealth + env.w * income)
+    receipt   = IncomeStage(layout)
     savings   = ConsumptionSavingsStage(layout;
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)),
+        utility = (; c) -> u_crra(c, Val(p.σ)),
     )
 
     hh = shock ∘ revalue ∘ receipt ∘ savings
-    return define_moments!(hh;
-        A_mean = at_end(integrand = :wealth, reduce = sum),
-    )
+    return moments_at_end(hh;
+        A_mean = :wealth)
 end
 
 

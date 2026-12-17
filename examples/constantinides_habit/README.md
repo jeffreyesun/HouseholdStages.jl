@@ -49,7 +49,7 @@ go through this pattern as-is, and the reason is precise and worth recording:
 The resolution is the standard quantitative-subsistence device: **floor the
 surplus at a small `c_floor > 0`**, `u = u_crra(max(c − γS, c_floor))`. Felicity
 stays finite (the `−∞` region becomes a steep-but-finite penalty), so `Choose`'s
-assertion is satisfied, while the floored region carries no equilibrium mass.
+assertion is satisfied, while the floored region carries next to no equilibrium mass.
 The driver verifies this: at the baseline the mass at or below the floor is
 `≈ 2.5×10⁻⁵`, i.e. the strict-`−∞` region is effectively unreachable, so the
 solved model is numerically the Constantinides subsistence model.

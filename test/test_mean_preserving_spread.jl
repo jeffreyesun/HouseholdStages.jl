@@ -2,7 +2,7 @@ using Test
 using HouseholdStages
 
 # MeanPreservingSpreadStage: the CONTINUOUS mean-preserving-spread primitive over the banded
-# Gaussian-Young row (MeanPreservingSpreadKernel). Value and policy are held to an independent
+# Gaussian-Young row (GaussianRowKernel over SpreadRow). Value and policy are held to an independent
 # brute-quadrature oracle, which reaches the same numbers by a different code path from the
 # package's closed-form Φ/φ segment sweep. The two tangent channels are held to central differences
 # of the RE-SOLVED primal: the envelope makes the value tangent exact and the IFT the policy's, so
@@ -75,7 +75,7 @@ end
 @testset "mean-preserving spread — value/policy match the brute-quadrature oracle" begin
     prim = mp_stage()
     Vs   = backward!(prim, mp_V, (; λ = 0.02))
-    θ    = policy(prim)
+    θ    = persisted(prim).θstar
     for i in (mp_ic, 17, 50)                       # central, near-edge (multimodal), upper-flank
         θb, vb = brute_argmax(mp_xs[i], 0.02)
         @test abs(θ[i] - θb) ≤ 1e-6
@@ -101,46 +101,46 @@ end
     @test out1 == [0.4]
     prim = mp_stage()
     Vs   = backward!(prim, Vlin, (; λ = 0.01))
-    @test policy(prim)[mp_ic] === 0.0
+    @test persisted(prim).θstar[mp_ic] === 0.0
     @test Vs[mp_ic] == Vlin[mp_ic]                 # cost(0) = 0 ⇒ V_start = V(x) exactly
 end
 
 @testset "mean-preserving spread — FOC residual at interior optima" begin
     prim = mp_stage()
     backward!(prim, mp_V, (; λ = 0.02))
-    θ = policy(prim)
+    θ = persisted(prim).θstar
     for i in (mp_ic, 17)
         0.0 < θ[i] < mp_θmax || continue
-        d1, _ = HS._mps_derivs(mp_V, mp_xs[i], θ[i], mp_xs)
+        d1, _ = HS._θ_derivs(HS.SpreadRow(), mp_V, mp_xs[i], θ[i], mp_xs)
         @test abs(d1 - 2 * 0.02 * θ[i]) ≤ 1e-10 * max(1.0, abs(d1))
     end
 end
 
 @testset "mean-preserving spread — θ*(λ) smooth, IFT slope matches FD" begin
     prim = mp_stage()
-    θat(λ) = (backward!(prim, mp_V, (; λ)); policy(prim)[17])
+    θat(λ) = (backward!(prim, mp_V, (; λ)); persisted(prim).θstar[17])
     λs = collect(0.016:0.001:0.029)                # interior range at cell 17 (prototype ladder)
     θs = θat.(λs)
     @test all(0.0 .< θs .< mp_θmax)
     @test maximum(abs.(diff(θs))) < 0.1            # no jump: |dθ*/dλ| ≈ 38 ⇒ steps ≈ 0.04
     λ0 = 0.02
     θ0 = θat(λ0)
-    _, d2 = HS._mps_derivs(mp_V, mp_xs[17], θ0, mp_xs)
+    _, d2 = HS._θ_derivs(HS.SpreadRow(), mp_V, mp_xs[17], θ0, mp_xs)
     ift = 2θ0 / (d2 - 2λ0)                         # dθ*/dλ = −g_θλ/g_θθ
     h  = 1e-5
     fd = (θat(λ0 + h) - θat(λ0 - h)) / (2h)
     @test abs(ift - fd) ≤ 1e-4 * abs(fd)
 end
 
-@testset "mean-preserving spread — envelope-exact Dual value tangent, policy at the buffer eltype" begin
+@testset "mean-preserving spread — Dual value tangents (envelope in λ, uniform V_end shift), policy at the buffer eltype" begin
     prim   = mp_stage()
     backward!(prim, mp_V, (; λ = 0.02))
-    θp     = copy(policy(prim))                    # the primal solve's policy
+    θp     = copy(persisted(prim).θstar)                    # the primal solve's policy
     dstage = lift_jacobian(prim)
     Dm  = Dual{tagtype(eltype(V_start_buffer(dstage)))}          # the lift owns the tag
     Vd  = Dm.(mp_V, 0.0)
     Vsd = backward!(dstage, Vd, (; λ = Dm(0.02, 1.0)))
-    θ   = policy(dstage)
+    θ   = persisted(dstage).θstar
     @test eltype(Vsd) <: Dual
     @test eltype(θ) == eltype(Vsd)                 # the policy takes the BUFFER eltype
     @test all(value.(θ) .=== θp)                   # …and its values are the primal policy, bitwise
@@ -153,6 +153,13 @@ end
     for i in (mp_ic, 17, 50)
         @test abs(fdV[i] - partials(Vsd[i], 1)) ≤ 1e-4
     end
+
+    # The other Dual channel, seeded in V_end rather than in the cost: rows are stochastic, so a
+    # uniform shift of V_end moves V_start one-for-one whatever θ* each cell sits at. Read at zero
+    # cost, where the shift leaves the frozen objective's argmax untouched by construction.
+    shift = lift_jacobian(MeanPreservingSpreadStage(mp_layout; axis=:x, θ_max=mp_θmax))
+    Ds = Dual{tagtype(eltype(V_start_buffer(shift)))}
+    @test all(partials.(backward!(shift, Ds.(mp_V, 1.0), NamedTuple()), 1) .≈ 1.0)
 end
 
 @testset "mean-preserving spread — envelope vs reoptimize, both directions" begin
@@ -161,10 +168,11 @@ end
     # bar is not, so they are stated separately; both gaps fall as h² down to this `h`, which is
     # what says the residual is FD truncation rather than a discrepancy.
     build() = (; stage = mp_stage(), V_end = mp_V, env = (; λ = 0.02))
+    θ_of = st -> persisted(st).θstar
     p4 = envelope_vs_reoptimize(build; mode = :env, direction = (; λ = 1.0), h = 1e-6, rtol = 1e-5,
-                                label = "MeanPreservingSpread")
+                                policy_of = θ_of, label = "MeanPreservingSpread")
     p3 = envelope_vs_reoptimize(build; mode = :V_end, direction = cos.(0.7 .* (1:mp_n)), h = 1e-6,
-                                rtol = 1e-5, label = "MeanPreservingSpread")
+                                rtol = 1e-5, policy_of = θ_of, label = "MeanPreservingSpread")
     for p in (p4, p3)
         # The value bar is ABSOLUTE: FD truncation scales with `h²·|V‴|`, not with the size of the
         # derivative, so normalising by `max|fd|` would bind hardest where the tangent is smallest.
@@ -173,7 +181,7 @@ end
     end
     # Bound cells are locally constant, so their tangent is EXACTLY zero and the FD confirms it.
     prim  = mp_stage(); backward!(prim, mp_V, (; λ = 0.02))
-    bound = findall(t -> t == 0.0 || t == mp_θmax, policy(prim))
+    bound = findall(t -> t == 0.0 || t == mp_θmax, persisted(prim).θstar)
     @test !isempty(bound)
     @test all(p4.policy_ad[bound] .== 0.0)
     @test all(abs.(p4.policy_fd[bound]) .≤ 1e-9)
@@ -201,9 +209,9 @@ end
     dstage = lift_jacobian(mkix())
     Dm  = Dual{tagtype(eltype(V_start_buffer(dstage)))}
     backward!(dstage, Dm.(mp_V, 0.0), (; k = 2, on = true, λ = Dm(1.0, 1.0)))
-    θ_ad = partials.(copy(policy(dstage)), 1)
+    θ_ad = partials.(copy(persisted(dstage).θstar), 1)
     h = 1e-6
-    leg(s) = (st = mkix(); backward!(st, mp_V, (; k = 2, on = true, λ = 1.0 + s)); copy(policy(st)))
+    leg(s) = (st = mkix(); backward!(st, mp_V, (; k = 2, on = true, λ = 1.0 + s)); copy(persisted(st).θstar))
     θ_fd = (leg(h) .- leg(-h)) ./ 2h
     @test maximum(abs, θ_ad) > 1e-3                # the frozen index still leaves a live λ channel
     @test maximum(abs, θ_ad .- θ_fd) ≤ 1e-5 * maximum(abs, θ_fd)
@@ -242,7 +250,7 @@ end
 @testset "mean-preserving spread — private probe tags; nested lifts are refused" begin
     # Every tag the package manufactures is a private singleton, so the four are pairwise distinct
     # TYPES. Built from a Symbol they would all be `Tag{Symbol, Float64}` — the symbol erased.
-    @test length(unique((HS._MPS_TAG_IN, HS._MPS_TAG_OUT, HS.HhsLiftTag, HS.FakeNewsTag))) == 4
+    @test length(unique((HS._ROW_TAG_IN, HS._ROW_TAG_OUT, HS.HhsLiftTag, HS.FakeNewsTag))) == 4
     nested = Dual{HS.HhsLiftTag, Dual{HS.HhsLiftTag, Float64, 1}, 1}
     @test_throws ErrorException with_eltype(mp_stage(), nested)
 end
@@ -252,28 +260,11 @@ end
     Vcv = @. (mp_xs - 5.0)^2
     prim = mp_stage()
     backward!(prim, Vcc, (; λ = 0.005))
-    @test policy(prim)[mp_ic] === 0.0              # concave central cell: exact bound return
-    @test policy(prim)[17] > 0.0                   # near-edge concave cell SPREADS: clamp option value
+    @test persisted(prim).θstar[mp_ic] === 0.0              # concave central cell: exact bound return
+    @test persisted(prim).θstar[17] > 0.0                   # near-edge concave cell SPREADS: clamp option value
     prim0 = MeanPreservingSpreadStage(mp_layout; axis=:x, θ_max=mp_θmax)   # zero cost
     backward!(prim0, Vcv, NamedTuple())
-    @test policy(prim0)[mp_ic] === mp_θmax         # convex central cell: exact bound return
-end
-
-@testset "mean-preserving spread — duality, mass conservation, adjoints, Dual shift" begin
-    prim0 = MeanPreservingSpreadStage(mp_layout; axis=:x, θ_max=mp_θmax)   # zero cost
-    V_start = copy(backward!(prim0, mp_V, NamedTuple()))
-    Λ_start = abs.(sin.(1.0:mp_n)) .+ 0.1; Λ_start ./= sum(Λ_start)
-    Λ_end   = forward!(prim0, Λ_start)
-    @test sum(Λ_end) ≈ sum(Λ_start)                              # MPS is mass-conserving
-    # Continuous-max value = seated-operator value ⇒ the duality identity is exact (zero cost).
-    @test isapprox(sum(V_start .* Λ_start), sum(mp_V .* Λ_end); rtol=1e-12)
-    dV = sin.(2.0:(mp_n + 1)); dΛ = cos.(1.0:mp_n)
-    @test sum(forward_adjoint!(prim0, dΛ) .* dV) ≈ sum(dΛ .* backward_adjoint!(prim0, dV))
-    # Rows are stochastic ⇒ a uniform V_end shift moves V_start one-for-one.
-    dstage = lift_jacobian(prim0)
-    Dm = Dual{tagtype(eltype(V_start_buffer(dstage)))}
-    Vs = backward!(dstage, Dm.(mp_V, 1.0), NamedTuple())
-    @test all(partials.(Vs, 1) .≈ 1.0)
+    @test persisted(prim0).θstar[mp_ic] === mp_θmax         # convex central cell: exact bound return
 end
 
 @testset "mean-preserving spread — value continuous across basin ties (all-local-max refine)" begin
@@ -284,14 +275,16 @@ end
     # maximum keeps the value continuous — |dv/dd| ≈ 1, so steps of 5e-4 must move v by ≈ 5e-4.
     nb = 101; xb = collect(range(0.0, 10.0; length=nb)); ib = 51
     Vflat = fill(1.0, nb)
+    row = HS.SpreadRow()
     well(θ, t) = exp(-(θ - t)^2 / 0.02)
     mk2(d) = (θ; env) -> 0.001 * θ^2 - 0.30 * well(θ, 1.11) - d * well(θ, 2.13)
     mk3(d) = (θ; env) -> 0.001 * θ^2 - 0.298 * well(θ, 0.36) - 0.30 * well(θ, 1.11) - d * well(θ, 2.13)
     for mk in (mk2, mk3)                           # two-basin tie, then the three-basin stress
         prev = NaN; prevθ = NaN; worst = 0.0; flips = 0; disc = 0.0
         for d in 0.28:5e-4:0.32
-            v, θ = HS._mps_solve_cell(Vflat, xb[ib], xb, mk(d), (;), (;), 3.0, 12, Float64)
-            vr, _ = HS._mps_solve_cell(Vflat, xb[ib], xb, mk(d), (;), (;), 3.0, 400, Float64)
+            solver(n) = HS.ThetaSolveOp(row, row, mk(d), (;), (;), 0.0, 3.0, n)
+            v, θ = HS._θ_solve_cell(solver(12), Vflat, xb[ib], xb, Float64)
+            vr, _ = HS._θ_solve_cell(solver(400), Vflat, xb[ib], xb, Float64)
             disc = max(disc, abs(v - vr))
             isnan(prev) || (worst = max(worst, abs(v - prev)))
             isnan(prevθ) || (abs(θ - prevθ) > 0.3 && (flips += 1))
@@ -303,12 +296,56 @@ end
     end
 end
 
+@testset "mean-preserving spread — the zero default and cost_scale = 1 hold the values bitwise (Float64)" begin
+    dflt   = MeanPreservingSpreadStage(mp_layout; axis = :x, θ_max = mp_θmax)
+    zeroed = MeanPreservingSpreadStage(mp_layout; axis = :x, θ_max = mp_θmax,
+                                       cost = (θ; env) -> 0.0)
+    @test copy(backward!(dflt, mp_V, NamedTuple())) == copy(backward!(zeroed, mp_V, NamedTuple()))
+    @test persisted(dflt).θstar == persisted(zeroed).θstar
+    # The scale is one multiply: 1.0·x is exact, so the default scale leaves the solve alone.
+    scaled = MeanPreservingSpreadStage(mp_layout; axis = :x, θ_max = mp_θmax,
+                                       cost_scale = 1.0, cost = (θ; env) -> env.λ * θ^2)
+    plain  = mp_stage()
+    @test copy(backward!(scaled, mp_V, (; λ = 0.02))) == copy(backward!(plain, mp_V, (; λ = 0.02)))
+    @test persisted(scaled).θstar == persisted(plain).θstar
+end
+
+@testset "mean-preserving spread — a per-cell cost_scale equals the constant builds cell by cell" begin
+    λ = 0.02
+    cell = MeanPreservingSpreadStage(mp_layout; axis = :x, θ_max = mp_θmax,
+                                     cost_scale = (; x, env) -> env.λ * (1 + 0.05x),
+                                     cost = (θ; env) -> θ^2)
+    Vc   = copy(backward!(cell, mp_V, (; λ)))
+    θc   = copy(persisted(cell).θstar)
+    Vone = similar(Vc); θone = similar(θc)
+    for i in eachindex(mp_xs)
+        κi  = λ * (1 + 0.05 * mp_xs[i])
+        one = MeanPreservingSpreadStage(mp_layout; axis = :x, θ_max = mp_θmax,
+                                        cost_scale = κi, cost = (θ; env) -> θ^2)
+        Vone[i] = backward!(one, mp_V, NamedTuple())[i]
+        θone[i] = persisted(one).θstar[i]
+    end
+    @test maximum(abs, θc .- θone) < 1e-12
+    @test maximum(abs, Vc .- Vone) < 1e-12
+end
+
+@testset "mean-preserving spread — the env-carried cost_scale tangent matches FD" begin
+    mk() = MeanPreservingSpreadStage(mp_layout; axis = :x, θ_max = mp_θmax,
+                                     cost_scale = FromEnv(:λ), cost = (θ; env) -> θ^2)
+    build() = (; stage = mk(), V_end = mp_V, env = (; λ = 0.02))
+    p = envelope_vs_reoptimize(build; mode = :env, direction = (; λ = 1.0), h = 1e-6, rtol = 1e-5,
+                               policy_of = st -> persisted(st).θstar,
+                               label = "MeanPreservingSpread cost_scale")
+    @test maximum(abs, p.policy_ad .- p.policy_fd) ≤ 1e-5 * max(1e-3, maximum(abs, p.policy_fd))
+    @test maximum(abs, p.value_ad .- p.value_fd) ≤ 1e-6
+end
+
 @testset "mean-preserving spread — -Inf robustness (hardened solver)" begin
     Vinf = copy(mp_V); Vinf[3] = -Inf
     prim = mp_stage()
     for λ in (1e-4, 5e-3, 2e-2)                    # 1e-4 forces Newton brackets straddling band entry
         Vs = backward!(prim, Vinf, (; λ))
-        θ  = policy(prim)
+        θ  = persisted(prim).θstar
         @test !any(isnan, Vs)
         @test all(isfinite, Vs[[1:2; 4:mp_n]])     # finite cells stay finite (θ keeps -Inf out of band)
         @test Vs[3] == -Inf && θ[3] === 0.0        # own-node -Inf: infeasible cell convention

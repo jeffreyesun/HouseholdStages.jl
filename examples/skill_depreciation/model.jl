@@ -26,8 +26,8 @@
 #               over "search succeeds" (`[0 1; 0 1]`) and "search fails" (identity);
 #               the employed rows coincide, so the employed choice is degenerate
 #               (`p* = 0`, cost 0). The sugar single-homes the convex UTILS cost
-#               `c(p) = κ_s·((1−p)log(1−p) + p)` and its closed-form argmax
-#               `p*(y) = 1 − exp(−y/κ_s)`; the scale `κ_s = χ/(A_match·θ)` (with `θ`
+#               `c(p) = κ_s·((1−p)log(1−p) + p)`, which the stage solves per cell to its
+#               argmax `p*(y) = 1 − exp(−y/κ_s)`; the scale `κ_s = χ/(A_match·θ)` (with `θ`
 #               read from `env`, the sugar's default) is calibrated so
 #               `c′(p) = χ·e(p)` at the effort `e(p) = −log(1−p)/(A·θ)` the matching
 #               technology `p = 1 − exp(−A·e·θ)` requires — higher tightness ⇒
@@ -143,7 +143,8 @@ end
 """
 Build the skill-depreciation household block
 `Separation ∘ Matching ∘ SkillShock ∘ Receipt ∘ ConsumptionSavings`, with employment
-rate, mean wealth, and (employment-conditional) skill-sum moments attached. The `:emp`
+rate, mean wealth, and (employment-conditional) skill-sum moments attached, and the
+job-finding policy tabulated on the Matching leaf as `pfind`. The `:emp`
 axis is `[:unemp, :emp]` (level 1 = unemployed, 2 = employed). Separation + job search
 is the `SearchMatchingStage` sugar — the separation `MarkovStage` composed with the
 `MixingStage` lottery over the "success"/"fail" `:emp` kernels at convex
@@ -165,11 +166,13 @@ function skill_dep_household(p = skill_dep_params)
         effort_cost_scale   = p.χ,                  #   tightness defaults to reading env.θ
         matching_efficiency = p.A_match,
     )
+    # The sugar's last leaf, Matching, carries the job-finding policy p*(wealth, skill, emp).
+    search_and_match = with_moments(search_and_match; pfind = policy((; cell) -> cell.θstar; stage = :last))
 
     T_decay = skill_drift_kernel(n_skill, p.p_decay; direction = :down)
     T_grow  = skill_drift_kernel(n_skill, p.p_grow;  direction = :up)
     skill_shock = MarkovStage(layout; axis = :skill,
-        transition_matrix = (; emp) -> emp == :unemp ? T_decay : T_grow)
+        transition_matrix = (; emp) -> (emp == :unemp ? T_decay : T_grow)')
 
     receipt = WealthChangeStage(layout;            # defaults: (; axis = :wealth)
         wealth_post = (; wealth, skill, emp, env) -> (1 + env.r) * wealth +
@@ -178,16 +181,16 @@ function skill_dep_household(p = skill_dep_params)
 
     savings = ConsumptionSavingsStage(layout;      # defaults: (; axis = :wealth)
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)),
+        utility = (; c) -> u_crra(c, Val(p.σ)),
     )
 
     hh = search_and_match ∘ skill_shock ∘ receipt ∘ savings   # chains flatten: 5 leaves
-    return define_moments!(hh;
-        employment      = at_end(integrand = (; emp) -> emp == :emp ? 1.0 : 0.0,           reduce = sum),
-        unemployment    = at_end(integrand = (; emp) -> emp == :unemp ? 1.0 : 0.0,         reduce = sum),
-        mean_wealth     = at_end(integrand = :wealth,                                      reduce = sum),
-        skill_emp_sum   = at_end(integrand = (; emp, skill) -> emp == :emp ? skill : 0.0,  reduce = sum),
-        skill_unemp_sum = at_end(integrand = (; emp, skill) -> emp == :unemp ? skill : 0.0, reduce = sum),
+    return moments_at_end(hh;
+        employment      = (; emp) -> emp == :emp ? 1.0 : 0.0,
+        unemployment    = (; emp) -> emp == :unemp ? 1.0 : 0.0,
+        mean_wealth     = :wealth,
+        skill_emp_sum   = (; emp, skill) -> emp == :emp ? skill : 0.0,
+        skill_unemp_sum = (; emp, skill) -> emp == :unemp ? skill : 0.0,
     )
 end
 

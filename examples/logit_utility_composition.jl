@@ -38,7 +38,7 @@ C = [0.0 0.5 0.7;     # cost of moving origin → destination (origin-dependent!
 dest_value(; location, income) = location === :B ? 0.8 * income :
                                  location === :C ? 0.6 / income : 0.0
 
-choice = LogitChoiceStage(layout; axis = :location, cost_matrix = C, ε = ε)
+choice = LogitChoiceStage(layout; axis = :location, cost_matrix = C', ε = ε)
 value  = UtilityStage(layout; utility = dest_value)
 chain  = choice ∘ value          # logit over (V_end + dest_value)
 
@@ -57,7 +57,7 @@ expected = [ε * log(sum(exp((-C[i, j] + u(j, z_grid[zi]) + V_end[zi, j]) / ε) 
 
 # This composition is packaged as the derived `LogitUtilityStage`, so the same
 # state-dependent logit is one constructor call — `choice ∘ value` under the hood.
-packaged = LogitUtilityStage(layout; axis = :location, cost_matrix = C,
+packaged = LogitUtilityStage(layout; axis = :location, cost_matrix = C',
                              utility = dest_value, ε = ε)
 V_pre_packaged = backward!(packaged, V_end, NamedTuple())
 @assert V_pre_packaged == V_pre

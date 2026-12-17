@@ -26,19 +26,19 @@ end
 
 # The exact node-value reference: maxₖ reward(x, gₖ) + V_end[k] per origin.
 node_ref(reward, grid, V_end) =
-    [maximum(reward(x, grid[k]) + V_end[k] for k in eachindex(grid)) for x in grid]
+    [maximum(reward(before = x, after = grid[k]) + V_end[k] for k in eachindex(grid)) for x in grid]
 
 @testset "ContinuousArgmaxStage — node value exact; policy matches a dense-grid reference (1-D)" begin
     N      = 21
     grid   = collect(range(0.0, 10.0; length = N))
     layout = GriddedLayout(:a => GriddedContinuous(grid))
     # Concave reward whose target depends on the origin x; smooth concave continuation.
-    reward = (a, a_next) -> -0.5 * (a_next - (0.5 * a + 1.0))^2
+    reward = (; before, after) -> -0.5 * (after - (0.5 * before + 1.0))^2
     stage  = ContinuousArgmaxStage(layout; reward = reward, axis = :a)
 
     V_end = [-0.05 * (g - 5.0)^2 for g in grid]
     V     = copy(backward!(stage, V_end, NamedTuple()))
-    pol   = copy(policy(stage))
+    pol   = copy(persisted(stage).destinations)
 
     # The VALUE is the on-grid node value — exact against the brute node reference.
     @test V ≈ node_ref(reward, grid, V_end) atol = 1e-12
@@ -67,8 +67,19 @@ node_ref(reward, grid, V_end) =
     lift = lift_jacobian(stage; n_dual = 1)
     D    = eltype(V_start_buffer(lift))
     backward!(lift, D.(V_end, ForwardDiff.Partials.(tuple.(ones(N)))), NamedTuple())
-    @test eltype(policy(lift)) === D
-    @test ForwardDiff.value.(policy(lift)) == pol
+    @test eltype(persisted(lift).destinations) === D
+    @test ForwardDiff.value.(persisted(lift).destinations) == pol
+
+    # The node value is exact at the other grid size the shared divide-and-conquer walk
+    # special-cases, N = 2^k + 1. This reward's optimal a' EXCEEDS a at low a, so a walk capping
+    # the choice index at the origin index would mis-solve it; the divide-and-conquer walk makes
+    # no such triangular assumption.
+    grid17  = collect(range(0.0, 10.0; length = 17))
+    stage17 = ContinuousArgmaxStage(GriddedLayout(:a => GriddedContinuous(grid17));
+                                    reward = reward, axis = :a)
+    V_end17 = [-0.05 * (g - 5.0)^2 for g in grid17]
+    @test copy(backward!(stage17, V_end17, NamedTuple())) ≈
+          node_ref(reward, grid17, V_end17) atol = 1e-12
 end
 
 @testset "ContinuousArgmaxStage — reward dep axis threaded; node value exact (2-D)" begin
@@ -77,12 +88,12 @@ end
     zlev   = [1.0, 2.0]
     layout = GriddedLayout(:a => GriddedContinuous(grid), :z => Discrete(zlev))
     # Reward varies along the discrete dep axis z (a declared kwarg → a field dep).
-    reward = (a, a_next; z) -> -0.5 * (a_next - (0.4 * a + z))^2
+    reward = (; before, after, z) -> -0.5 * (after - (0.4 * before + z))^2
     stage  = ContinuousArgmaxStage(layout; reward = reward, axis = :a)
 
     V_end = [-0.05 * (g - 4.0)^2 + 0.1 * zz for g in grid, zz in zlev]
     V     = copy(backward!(stage, V_end, NamedTuple()))
-    pol   = copy(policy(stage))
+    pol   = copy(persisted(stage).destinations)
 
     fine = collect(range(0.0, 8.0; length = 16_001))
     for j in 1:2, i in 1:Na
@@ -99,25 +110,21 @@ end
     end
 end
 
-@testset "ContinuousArgmaxStage — pow2+1 grid (N = 17): the general walk is exact" begin
-    # Safety net for the shared divide-and-conquer walk at `N = 2^k + 1`: a target-chasing reward
-    # whose optimal a' EXCEEDS a at low a, which any walk capping the choice index at the origin
-    # index mis-solves. The divide-and-conquer walk makes no such triangular assumption.
-    N      = 17
-    grid   = collect(range(0.0, 10.0; length = N))
+@testset "ContinuousArgmaxStage — scan_unless_supermodular scans every node where the reward is not supermodular" begin
+    grid   = collect(range(0.0, 10.0; length = 9))
     layout = GriddedLayout(:a => GriddedContinuous(grid))
-    reward = (a, a_next) -> -0.5 * (a_next - (0.5 * a + 1.0))^2
-    stage  = ContinuousArgmaxStage(layout; reward = reward, axis = :a)
-
-    V_end = [-0.05 * (g - 5.0)^2 for g in grid]
-    V     = copy(backward!(stage, V_end, NamedTuple()))
-    @test V ≈ node_ref(reward, grid, V_end) atol = 1e-12
+    reward = (; before, after) -> -(after - (10 - before))^2      # submodular: the best `after` falls in `before`
+    V_end  = 0.01 .* grid .^ 2
+    stage  = ContinuousArgmaxStage(layout; reward, axis = :a, scan_unless_supermodular = true)
+    backward!(stage, V_end, NamedTuple())
+    best(b) = argmax(k -> reward(; before = b, after = grid[k]) + V_end[k], eachindex(grid))
+    @test stage.scratch.bestk == best.(grid)
 end
 
 @testset "ContinuousArgmaxStage — supermodularity guard throws at fill time" begin
     grid   = collect(range(0.0, 10.0; length = 9))
     layout = GriddedLayout(:a => GriddedContinuous(grid))
-    sub    = (a, a_next) -> -a * a_next                  # strictly SUBmodular (∂²r/∂a∂a' = −1)
+    sub    = (; before, after) -> -before * after          # strictly SUBmodular (∂²r/∂a∂a' = −1)
 
     # Env-INDEPENDENT reward: the face fills at construction, so the guard throws there …
     @test_throws ErrorException ContinuousArgmaxStage(layout; reward = sub, axis = :a)
@@ -127,7 +134,7 @@ end
 
     # Env-DEPENDENT reward: the guard tracks each refill — a supermodular env passes, then the
     # same stage throws when the refilled face turns submodular.
-    st = ContinuousArgmaxStage(layout; reward = (a, a_next; env) -> env.s * a * a_next, axis = :a)
+    st = ContinuousArgmaxStage(layout; reward = (; before, after, env) -> env.s * before * after, axis = :a)
     V_end = zeros(length(grid))
     @test isfinite(sum(backward!(st, V_end, (s = 1.0,))))                # supermodular fill: solves
     @test_throws ErrorException backward!(st, V_end, (s = -1.0,))        # submodular refill: refused
@@ -136,47 +143,10 @@ end
     # the inflexion, and nothing in the package checks the user's closure — is refused rather than
     # silently mis-solved by the monotone walk.
     L    = GriddedLayout(:wealth => GriddedContinuous(collect(range(0.5, 6.0; length = 25))))
-    ushp = (cell, c) -> -1 / c + 0.6 * atan(4 * (c - 2))
+    ushp = (; c) -> -1 / c + 0.6 * atan(4 * (c - 2))
     @test_throws ErrorException ConsumptionSavingsStage(L; β = 0.95, utility = ushp)
     @test ConsumptionSavingsStage(L; β = 0.95, utility = ushp,
                                   skip_monotonicity_check = true) isa HouseholdStages.ChainStage
-end
-
-@testset "ContinuousArgmaxStage — AD through backward! matches finite differences (§13)" begin
-    N      = 41
-    grid   = collect(range(0.0, 10.0; length = N))
-    layout = GriddedLayout(:a => GriddedContinuous(grid))
-    θ      = 2.0
-    slope  = 0.5
-    # objective(a') = -0.5θ(a' - t)² + slope·a' (linear continuation), so the interior optimum is
-    # a'* = t + slope/θ. At t0 = 5.0 that is 5.25 — exactly a grid node, so the node argmax `bestk`
-    # is FD-stable and the node objective is a true parabola the vertex fits EXACTLY.
-    reward = (a, a_next; env) -> -0.5 * θ * (a_next - env.t)^2
-    stage  = ContinuousArgmaxStage(layout; reward = reward, axis = :a)
-    V_end  = slope .* grid
-    t0     = 5.0
-
-    # Primal: node value against the exact node reference; policy pinned to the closed form.
-    Vp = copy(backward!(stage, V_end, (t = t0,)))
-    vnode = maximum(-0.5 * θ * (g - t0)^2 + slope * g for g in grid)
-    @test all(isapprox.(Vp, vnode; atol = 1e-12))
-    @test all(isapprox.(policy(stage), t0 + slope / θ; atol = 1e-8))   # vertex exact (linear continuation)
-
-    # Forward-mode AD: the node-value tangent wrt env.t matches a central finite difference (both
-    # sides node-valued; bestk is locally stable at t0).
-    sd     = lift_jacobian(stage; n_dual = 1)
-    D      = eltype(sd.scratch.V_start)
-    t_dual = D(t0, ForwardDiff.Partials((1.0,)))
-    Vd     = backward!(sd, V_end, (t = t_dual,))
-    dV_ad  = ForwardDiff.partials(sum(Vd))[1]
-
-    h        = 1e-6
-    Vp_plus  = sum(copy(backward!(stage, V_end, (t = t0 + h,))))
-    Vp_minus = sum(copy(backward!(stage, V_end, (t = t0 - h,))))
-    dV_fd    = (Vp_plus - Vp_minus) / (2h)
-
-    @test isfinite(dV_ad)
-    @test dV_ad ≈ dV_fd rtol = 1e-5
 end
 
 @testset "ContinuousArgmaxStage — the vertex policy is exact where the parabola model is" begin
@@ -192,14 +162,14 @@ end
     layout = GriddedLayout(:a => GriddedContinuous(grid))
     θ, slope, t0 = 2.0, 0.5, 5.1
     stage  = ContinuousArgmaxStage(layout;
-                                   reward = (a, a_next; env) -> -0.5 * θ * (a_next - env.t)^2,
+                                   reward = (; before, after, env) -> -0.5 * θ * (after - env.t)^2,
                                    axis = :a)
     V_end  = slope .* grid
 
     V      = copy(backward!(stage, V_end, (t = t0,)))
     astar  = t0 + slope / θ
     vstar  = -0.5 * θ * (astar - t0)^2 + slope * astar     # the analytic continuous maximum
-    @test all(isapprox.(policy(stage), astar; atol = 1e-12))
+    @test all(isapprox.(persisted(stage).destinations, astar; atol = 1e-12))
     vnode  = maximum(-0.5 * θ * (g - t0)^2 + slope * g for g in grid)
     @test all(isapprox.(V, vnode; atol = 1e-12))           # the seated value is the node max …
     @test isapprox(vstar - vnode, 1.0e-2; atol = 1e-12)    # … short of the continuous max by O(Δ)
@@ -208,7 +178,7 @@ end
     lift   = lift_jacobian(stage; n_dual = 1)
     D      = eltype(V_start_buffer(lift))
     Vd     = copy(backward!(lift, V_end, (t = D(t0, ForwardDiff.Partials((1.0,))),)))
-    @test all(isapprox.(ForwardDiff.partials.(policy(lift), 1), 1.0; atol = 1e-12))
+    @test all(isapprox.(ForwardDiff.partials.(persisted(lift).destinations, 1), 1.0; atol = 1e-12))
     @test all(isapprox.(ForwardDiff.partials.(Vd, 1), 0.3; atol = 1e-12))
 end
 
@@ -221,15 +191,16 @@ end
     grid = collect(range(0.0, 10.0; length = N))
     θ    = 1.5
     build() = (; stage = ContinuousArgmaxStage(GriddedLayout(:a => GriddedContinuous(grid));
-                                               reward = (a, ap; env) -> -0.5 * θ * (ap - (0.5 * a + env.t))^2,
+                                               reward = (; before, after, env) -> -0.5 * θ * (after - (0.5 * before + env.t))^2,
                                                axis = :a),
                  V_end = [-0.05 * (g - 5.0)^2 for g in grid],
                  env   = (t = 2.0,))
 
+    dest_of = st -> persisted(st).destinations
     p4 = envelope_vs_reoptimize(build; mode = :env, direction = (t = 1.0,), h = 1e-5,
-                                label = "ContinuousArgmax")
+                                policy_of = dest_of, label = "ContinuousArgmax")
     p3 = envelope_vs_reoptimize(build; mode = :V_end, direction = cos.(grid ./ 3), h = 1e-5,
-                                label = "ContinuousArgmax")
+                                policy_of = dest_of, label = "ContinuousArgmax")
 
     # Family-local: the vertex tangent is a genuine channel, not a zero — a policy seated through
     # primals would report exactly zero on both directions and pass the comparison anyway.
@@ -242,7 +213,7 @@ end
     N      = 21
     grid   = collect(range(0.0, 10.0; length = N))
     layout = GriddedLayout(:a => GriddedContinuous(grid))
-    reward = (a, a_next) -> -0.5 * (a_next - (0.5 * a + 1.0))^2
+    reward = (; before, after) -> -0.5 * (after - (0.5 * before + 1.0))^2
     stage  = ContinuousArgmaxStage(layout; reward = reward, axis = :a)
 
     V_end   = [-0.05 * (g - 5.0)^2 for g in grid]
@@ -266,13 +237,13 @@ end
 # therefore an analytic number, not a re-statement of the code under test.
 
 # Two wells at a' = 0.2 and 0.8; the `−b·a'` tilt puts the argmax crossing at x = b/θ.
-two_well_reward(x, ap; env) = env.θ * x * ap - env.b * ap - 40 * (ap - 0.2)^2 * (ap - 0.8)^2
+two_well_reward(; before, after, env) = env.θ * before * after - env.b * after - 40 * (after - 0.2)^2 * (after - 0.8)^2
 
 # Three wells at a' = 0.2, 0.5, 0.8, at heights `0, −0.162, −0.330`, so the argmax crosses twice —
 # at x = 0.54 and x = 0.56, which the `spacing = 0.05` origin grid puts inside ONE bin.
 _well3_tilt(ap) = -(1 / 30) * ap^2 - (31 / 60) * ap + 157 / 1500
-three_well_reward(x, ap; env) =
-    env.θ * x * ap - 300 * (ap - 0.2)^2 * (ap - 0.5)^2 * (ap - 0.8)^2 + _well3_tilt(ap)
+three_well_reward(; before, after, env) =
+    env.θ * before * after - 300 * (after - 0.2)^2 * (after - 0.5)^2 * (after - 0.8)^2 + _well3_tilt(after)
 
 # The bin `[l, r]` around origin node `c`: midpoints, truncated at the grid's ends.
 function origin_bin(g, c)
@@ -302,7 +273,7 @@ bimodal_stage(reward, g) =
     @test w ≈ 0.3 atol = 1e-12
 
     # x̄ IS the flip: the two modes swap rank across it, which is what the split is measuring.
-    f(x, k) = two_well_reward(x, g[k]; env)
+    f(x, k) = two_well_reward(before = x, after = g[k], env = env)
     @test f(x̄ - 1e-6, k1) > f(x̄ - 1e-6, k2)
     @test f(x̄ + 1e-6, k1) < f(x̄ + 1e-6, k2)
 
@@ -315,11 +286,11 @@ bimodal_stage(reward, g) =
     @test count(!iszero, Λ1) == 2
 
     # The stored position is the pair's barycentre — the cell's mean destination.
-    @test policy(stage)[c] ≈ w * g[k1] + (1 - w) * g[k2] atol = 1e-13
+    @test persisted(stage).destinations[c] ≈ w * g[k1] + (1 - w) * g[k2] atol = 1e-13
 
     # A steep but single-peaked policy jumps several nodes per origin step and must NOT split: the
     # jump test alone fires on it, the interior-valley gate is what declines it.
-    steep = bimodal_stage((a, a_next) -> -0.5 * (a_next - (5 * a - 1.0))^2, g)
+    steep = bimodal_stage((; before, after) -> -0.5 * (after - (5 * before - 1.0))^2, g)
     backward!(steep, zeros(21), NamedTuple())
     @test maximum(diff(steep.scratch.bestk)) > 1                    # the jump test would fire
     @test all(steep.kernel.hi .- steep.kernel.lo .<= Int32(1))      # every pair stays adjacent
@@ -380,16 +351,39 @@ end
     # cliff and the secant would be degenerate anyway (`Φ₀ = −Inf`, `Φ₀ − Φ₁ = −Inf`, `x̄ = NaN`).
     # The bracket keeps its single-mode seating.
     g     = collect(range(0.0, 1.0; length = 21))
-    rew   = (x, ap; env) -> ap > x + env.slack ? -Inf :
-                            (x * ap - 0.2 * ap - 40 * (ap - 0.2)^2 * (ap - 0.8)^2)
+    rew   = (; before, after, env) -> after > before + env.slack ? -Inf :
+                            (before * after - 0.2 * after - 40 * (after - 0.2)^2 * (after - 0.8)^2)
     stage = bimodal_stage(rew, g)
     backward!(stage, zeros(21), (; slack = 0.35))
 
     bk = stage.scratch.bestk
     i  = only(findall(j -> bk[j+1] - bk[j] > 1, 1:20))          # one bracket, eleven nodes wide
     @test bk[i+1] - bk[i] == 11
-    @test !isfinite(stage.scratch.U.array[bk[i+1], i])           # the far mode is infeasible here
-    @test !HouseholdStages._caC_has_valley(stage.scratch.U.array, zeros(21), bk[i], bk[i+1], i)
+    @test !isfinite(stage.scratch.U.data[bk[i+1], i])           # the far mode is infeasible here
+    @test !HouseholdStages._caC_has_valley(stage.scratch.U.data, zeros(21), bk[i], bk[i+1], i)
     @test all(stage.kernel.hi .- stage.kernel.lo .<= Int32(1))   # nothing seated as a two-mode pair
-    @test !any(isnan, policy(stage))                             # and no NaN reaches the kernel
+    @test !any(isnan, persisted(stage).destinations)                             # and no NaN reaches the kernel
+end
+
+@testset "ContinuousArgmaxStage — the guard's slack tracks the element type" begin
+    # `r(x, a') = C - (a' - 0.7x)^2` has `∂²r/∂x∂a' = +1.4` everywhere, so the face is supermodular
+    # by construction at every level `C`. The cross-difference signal is `1.4·h²`; the rounding noise
+    # of differencing it is `O(eps·C)`. A slack fixed at `1e-9` sits below one `Float32` ulp, so at
+    # `Float32` the noise passes for a violation once `C` is large and the guard refuses a face it
+    # should admit.
+    face(T, n, C) = [T(C) - (T(a) / n - T(0.7) * T(x) / n)^2 for a in 1:n, x in 1:n]
+    admits(T, n, C) = HouseholdStages._has_increasing_differences(
+        HouseholdStages.MatrixField(reshape(face(T, n, C), n, n, 1), 1, (2,)))
+
+    for C in (1.0, 1e3, 1e4)
+        @test admits(Float64, 300, C)
+        @test admits(Float32, 300, C)
+    end
+
+    # The `Float64` slack is the literal it replaces, so that lane is untouched; below it the slack
+    # is floored at the type's own noise and stays in type, keeping the comparison off `Float64`.
+    @test HouseholdStages._guard_slack(Float64) === 1e-9
+    @test HouseholdStages._guard_slack(Float32) isa Float32
+    @test HouseholdStages._guard_slack(Float32) > eps(Float32)
+    @test typeof(HouseholdStages._guard_slack(Float32) * (1 + abs(1.0f0))) === Float32
 end

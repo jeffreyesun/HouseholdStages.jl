@@ -8,10 +8,9 @@
 # risk that spikes near the end of life rationalises why the elderly DISSAVE so
 # slowly — they hold a precautionary buffer against a costly, uncertain death.
 #
-# The household block is **one existing library object** — a `replicate_age` of a
-# `∘`-chain of EXPORTED stages:
+# The household block is one age-slice `∘`-chain of EXPORTED stages:
 #
-#   replicate_age(HealthShock ∘ Medical ∘ ConsumptionSavings ∘ Exit, N; axis=:age)
+#   HealthShock ∘ Medical ∘ ConsumptionSavings ∘ Exit
 #
 # Each age-slice is:
 #   HealthShock — `MarkovStage` on the `:health` axis (good/bad health dynamics).
@@ -28,10 +27,11 @@
 #                 fraction `(1−s)` LEAVES the cohort each age, so the cohort shrinks
 #                 with age (correct: a retired cohort dies out).
 #
-# `replicate_age` requires identical age-slices, so the medical expense and the
-# survival hazard both read the age through the per-age `env` — every age-slice is
-# the SAME chain. The finite-horizon backward + forward-cohort sweep lives in
-# `steady_state.jl` (a `ProductStage` does not thread continuations across ages).
+# The medical expense and the survival hazard both read the age through the per-age
+# `env`, so one built slice serves every age. The finite-horizon backward and
+# forward-cohort sweeps run on that chain through the exported
+# `solve_transition_given_env_path!` (`steady_state.jl`). `replicate_across` of the
+# chain, the N-fold product, is built by `dfj_household` for the construction test.
 # Partial equilibrium: `r`, pension exogenous.
 
 using HouseholdStages
@@ -112,15 +112,14 @@ end
 #--------------------------#
 
 """
-The DFJ household block: `replicate_age(HealthShock ∘ Medical ∘ ConsumptionSavings
-∘ Exit, N; axis = :age)` with a `mean_wealth` moment attached. The within-period
-chain and the `(wealth, health, exiting, age)` layout are inlined; `:exiting` is the
-size-1 axis the exit composite grows, `:age` the size-1 axis `replicate_age` grows to
-`N`. Medical expense and survival both read the age through the per-age `env`, so
-every age-slice is the SAME chain. The finite-horizon sweep lives in
-`steady_state.jl`.
+The DFJ age-slice chain: `MarkovStage(:health) ∘ WealthChangeStage(medical) ∘
+ConsumptionSavingsStage ∘ ExogenousExit`, on the `(wealth, health, exiting, age)` layout
+with `:age` at size 1. `:exiting` is the size-1 axis the exit composite grows; medical
+expense and survival both read the age through the per-age `env`, so one built slice
+serves every age. The chain emits the mean wealth and the surviving mass entering the
+period, and the finite-horizon sweeps run on it in `steady_state.jl`.
 """
-function dfj_household(p = dfj_params)
+function dfj_age_chain(p = dfj_params)
     layout = GriddedLayout(
         :wealth  => GriddedContinuous(p.w_min, p.w_max, p.N_w; spacing = :log),
         :health  => Discrete([1, 2]),
@@ -128,14 +127,14 @@ function dfj_household(p = dfj_params)
         :age     => Discrete([1]),
     )
 
-    shock = MarkovStage(layout; axis = :health, transition_matrix = p.P_h)
+    shock = MarkovStage(layout; axis = :health, transition_matrix = p.P_h')
     # Cash-on-hand net of the stochastic medical expense, floored at the Medicaid level.
     medical = WealthChangeStage(layout;
         wealth_post = (; wealth, health, env) ->
             max((1 + env.r) * wealth + env.pension - dfj_medical(health, env.age, p), p.c_floor))
     savings = ConsumptionSavingsStage(layout;
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)),
+        utility = (; c) -> u_crra(c, Val(p.σ)),
     )
     # Health-and-age-dependent mortality is exactly ExogenousExit's `survival` dep closure.
     exit = ExogenousExit(layout;
@@ -143,7 +142,16 @@ function dfj_household(p = dfj_params)
         bequest  = (; wealth) -> p.φ * u_crra(wealth + p.κ, Val(p.σ)),
     )
 
-    age_chain = shock ∘ medical ∘ savings ∘ exit
-    hh = replicate_age(age_chain, p.N; axis = :age)
-    return define_moments!(hh; mean_wealth = at_end(integrand = :wealth, reduce = sum))
+    age_chain = with_moments(shock ∘ medical ∘ savings ∘ exit;
+                             mean_wealth    = at_start(:wealth; by = :age),
+                             surviving_mass = at_start((; ) -> 1.0; by = :age))
+    return age_chain
 end
+
+"""
+The DFJ N-fold product: `replicate_across(dfj_age_chain(p), :age, p.N)`, one identical
+age slice per level of `:age`. `test/test_example_de_nardi_bequests.jl` builds it to
+exercise the product-over-regridding-chains construction; `steady_state.jl` solves one
+age chain.
+"""
+dfj_household(p = dfj_params) = replicate_across(dfj_age_chain(p), :age, p.N)

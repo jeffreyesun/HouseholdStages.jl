@@ -27,7 +27,7 @@ function collateral_investment_steady_state(p = collateral_investment_params)
     firm = collateral_investment_household(p)
     env  = collateral_investment_env(p)
     res  = solve_steady_state_given_env!(firm, env)
-    m    = compute_moments(firm, res.Λ, env)
+    m    = res.moments
     return (; firm, env, res.V, res.Λ, res.history, moments = m)
 end
 

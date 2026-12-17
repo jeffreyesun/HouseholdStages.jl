@@ -23,7 +23,7 @@ function jmp_steady_state(p = jmp_params; verbosity = 1)
     hh  = jmp_household(p)
     env = jmp_env(p)
     res = solve_steady_state_given_env!(hh, env)
-    m   = compute_moments(hh, res.Λ, env)
+    m   = res.moments
 
     if verbosity > 0
         @printf "JMP household steady state (r = %.3f, r_m = %.3f, q = %.2f)\n" p.r p.r_m p.q

@@ -1,6 +1,6 @@
 # Ilut–Schneider (2014) — ambiguous business cycles
 
-**Ilut & Schneider (2014, AER), "Ambiguous Business Cycles."** EXAMPLES.md §2 (robustness & ambiguity). Status: ◐ — the **entropic/smoothed form is built here ✅**; the literal set-based max-min is its θ → 0⁺ limit.
+**Ilut & Schneider (2014, AER), "Ambiguous Business Cycles."** The **entropic/smoothed form is built here**; the literal set-based max-min is its θ → 0⁺ limit.
 
 ## Mechanism
 
@@ -30,7 +30,7 @@ The worst-case cycle operator **is** `LogitChoiceStage` on the `:z` axis at **ne
 
 ## Fidelity
 
-**Faithful** for the entropic (smoothed) form — the worst-case value recursion is reproduced exactly, and the θ → ∞ limit matches the ordinary-expectation `MarkovStage(:z)` reference chain (mean wealth and recession share) to ~1e-8. The literal set-based max-min (◐) is the θ → 0⁺ limit, not separately implemented.
+**Faithful** for the entropic (smoothed) form — the worst-case value recursion is reproduced exactly, and the θ → ∞ limit matches the ordinary-expectation `MarkovStage(:z)` reference chain (mean wealth and recession share) to ~1e-8. The literal set-based max-min is the θ → 0⁺ limit, not separately implemented.
 
 Unlike `examples/hansen_sargent`, the worst-case forward measure is **economically desirable to display here**: `LogitChoiceStage.forward!` pushes Λ through the seated pessimistic cycle kernel, so the ergodic cycle distribution tilts toward recessions — the "ambiguous business cycles" amplification. We report this directly: the worst-case recession share rises far above the reference ergodic share as ambiguity increases.
 
@@ -41,6 +41,6 @@ julia --startup-file=no --project=. examples/ilut_schneider/steady_state.jl
 ```
 
 Headline numbers (default calibration, N_w = 120):
-- **Precaution:** `E_ref[b']` (chosen next-wealth under a common reference distribution) rises from 1.166 (θ = 1e8) to 1.283 (θ = 0.5), **+10.1%**, monotone in θ.
-- **Amplification:** worst-case recession share rises from 0.286 (reference ergodic) to **0.921** at θ = 0.5, monotone in θ.
-- **θ → ∞ cross-check:** mean wealth 2.0787 vs reference 2.0787 (|Δ| = 1.2e-8); recession share 0.2857 vs 0.2857 (|Δ| = 2.9e-9).
+- **Precaution:** `E_ref[b']` (chosen next-wealth under a common reference distribution: the reference `MarkovStage(:z)` model's distribution entering its savings choice, the moment `E_ref_bprime` on that model's savings stage) rises from 2.008 (θ = 1e8) to 2.154 (θ = 0.5), **+7.3%**, monotone in θ; at θ = 1e8 it equals the reference stationary mean wealth.
+- **Amplification:** worst-case recession share rises from 0.286 (reference ergodic) to **0.922** at θ = 0.5, monotone in θ.
+- **θ → ∞ cross-check:** mean wealth 2.0083 vs reference 2.0083 (|Δ| = 4.8e-8); recession share 0.2857 vs 0.2857 (|Δ| = 2.9e-9).

@@ -5,11 +5,11 @@
 # A life-cycle household that pays a CONVEX EFFORT COST to RAISE its own
 # per-period survival probability — the "value of life" / health-effort margin
 # of Grossman (1972) and Pijoan-Mas & Ríos-Rull (2014). The whole point of this
-# Part-3 example: survival itself is the retention choice, and the within-period
-# problem is THREE existing library stages, in time order, with **no bespoke
+# Part-3 example: survival itself is the retention choice, and the household
+# block is FIVE existing library stages, in time order, with **no bespoke
 # household stage rolled here** —
 #
-#     Survival ∘ Receipt ∘ ConsumptionSavings
+#     Survival ∘ Receipt ∘ ConsumptionSavings ∘ AdvanceAgeStage ∘ EntryStage
 #
 # `Survival`  — `RetentionStage` on the `:alive` axis. `K_A = I` (stay on the
 #               current alive/dead state) and `K_B = death_kernel` is CERTAIN
@@ -38,17 +38,19 @@
 # wealth affects survival ONLY through the continuation value of being alive
 # (richer ⇒ higher `V_alive` ⇒ more survival effort), not through a medical-
 # spending budget drain. The resource-cost version (medical expenditure paid out
-# of cash-on-hand) is NOT expressible by `RetentionStage`; it needs a
-# `CapitalInvestmentStage` on a health/survival stock (cf. `examples/health`).
-# This example is the utils-cost reading honestly, and the catalog's
-# "pay convex cost not to transition (on the alive axis)" row.
+# of cash-on-hand) is NOT expressible by `RetentionStage`; it needs an investment
+# block on a health/survival stock (cf. `examples/health`).
+# This example is the utils-cost reading honestly, and the
+# "pay convex cost not to transition (on the alive axis)" reading.
 #
-# Why finite-horizon (life-cycle), not stationary. Mortality leaks mass to the
-# absorbing dead state with no birth source, so there is no nondegenerate
-# stationary ALIVE-mass (catalog gap G2: `Λ' = K·Λ + M·g`). The finite-horizon
-# cohort sidesteps this honestly: a cohort born alive at `w0` decays along the
-# chosen survival curve over the life cycle. Total grid mass is conserved (it
-# accumulates in `dead`). This mirrors `examples/health/steady_state.jl` exactly.
+# Age as a state. Mortality leaks mass to the absorbing dead
+# state, so a stationary distribution needs a birth source: `EntryStage` injects
+# a newborn cohort alive at `w0` every period and `AdvanceAgeStage` ages every
+# household, the oldest leaving the population. The block's stationary `Λ` is
+# then the life-cycle cross-section — one cohort at each age, decaying along its
+# chosen survival curve, with total mass conserved (it accumulates in `dead`)
+# until it leaves at the top — and the stationary solve gives both the
+# finite-horizon `V` (death at the top ends the recursion) and that cross-section.
 
 using HouseholdStages
 
@@ -90,40 +92,62 @@ death_kernel() = [0.0 1.0;
                   0.0 1.0]
 
 
-# Household chain assembly — THREE library stages, NO bespoke stage #
-#------------------------------------------------------------------#
+# Household chain assembly — FIVE library stages, NO bespoke stage #
+#-----------------------------------------------------------------#
 
 """
-Build the longevity-effort household block `Survival ∘ Receipt ∘ ConsumptionSavings`
-with `living_mass = ∫ 1{alive} dΛ` and `wealth_living = ∫ wealth·1{alive} dΛ`
-moments attached. Three existing stages, no bespoke household stage: survival is a
-`RetentionStage` on the `:alive` axis (`K_A = I`, `K_B = certain death`), so the
-retention weight `θ` is the survival probability bought at convex utils effort
-cost. The dead earn zero flow utility (`cell.alive == :dead`), pinning the
-death-state value at 0 so `θ` is driven by the value of being alive.
+The newborn cohort's start-of-period law at age 1: wealth at the grid point
+nearest `w0`, alive, and mass one. Every other age is empty — the newborn enters
+through `EntryStage` and is aged by `AdvanceAgeStage`.
+"""
+function newborn_distribution(p = longevity_params)
+    wealth_axis = GriddedContinuous(p.w_min, p.w_max, p.N_w; spacing = :log)
+    i0 = argmin(abs.(collect(Float64, axisvalues(wealth_axis)) .- p.w0))
+    g = zeros(p.N_w, 2, p.N_age)
+    g[i0, 1, 1] = 1.0
+    return g
+end
+
+"""
+Build the longevity-effort household block `Survival ∘ Receipt ∘ ConsumptionSavings
+∘ AdvanceAgeStage ∘ EntryStage` over the `(wealth, alive, age)` layout, with
+`living_mass = ∫ 1{alive} dΛ` and `wealth_living = ∫ wealth·1{alive} dΛ` attached
+to the savings choice's end, and `alive_mass_in = ∫ 1{alive} dΛ` and
+`C_alive = ∫ c·1{alive} dΛ` attached to its start, each kept `by = :age`.
+`AdvanceAgeStage` ages every household and drops the oldest cohort; `EntryStage`
+injects the newborn cohort at age 1. Five existing stages, no bespoke household
+stage: survival is a `RetentionStage` on the `:alive` axis (`K_A = I`, `K_B =
+certain death`), so the retention weight `θ` is the survival probability bought at
+convex utils effort cost. The dead earn zero flow utility (`cell.alive == :dead`),
+pinning the death-state value at 0 so `θ` is driven by the value of being alive.
 """
 function longevity_household(p = longevity_params)
     wealth_axis = GriddedContinuous(p.w_min, p.w_max, p.N_w; spacing = :log)
     layout = GriddedLayout(
         :wealth => wealth_axis,
         :alive  => Discrete([:alive, :dead]),
+        :age    => Discrete(collect(1:p.N_age)),
     )
 
     survival = RetentionStage(layout; axis = :alive,
-        exit_kernel    = death_kernel(),                 # K_B: certain death; K_A = I (survive) built in
-        cost_curvature = p.cost_curvature)
+        exit_kernel    = death_kernel()',                 # K_B: certain death; K_A = I (survive) built in
+        cost_scale     = inv(p.cost_curvature))
+    survival = with_moments(survival; θ = policy((; cell) -> cell.θstar))
     receipt = WealthChangeStage(layout; axis = :wealth,
         wealth_post = (; wealth, env) -> (1 + env.r) * wealth + env.y)
-    savings = ConsumptionSavingsStage(layout;
-        β            = p.β,
-        utility      = (cell, c) -> cell.alive == :dead ? 0.0 :
-                                         p.flow_alive + u_crra(c, Val(p.σ)),
-        utility_axes = (:alive,))    # utility reads :alive beyond the operative :wealth axis
+    savings = with_moments(ConsumptionSavingsStage(layout;
+            β       = p.β,
+            utility = (; c, alive) -> alive == :dead ? 0.0 :
+                                      p.flow_alive + u_crra(c, Val(p.σ)));   # utility reads :alive beyond the operative :wealth axis
+        C_alive       = at_start((; alive, wealth, cell) -> alive == :alive ? wealth - cell.destinations : 0.0, by = :age),
+        alive_mass_in = at_start((; alive) -> alive == :alive ? 1.0 : 0.0, by = :age),
+        living_mass   = at_end((; alive) -> alive == :alive ? 1.0 : 0.0, by = :age),
+        wealth_living = at_end((; alive, wealth) -> alive == :alive ? wealth : 0.0, by = :age))
 
-    hh = survival ∘ receipt ∘ savings
-    return define_moments!(hh;
-        living_mass   = at_end(integrand = (; alive)         -> alive == :alive ? 1.0 : 0.0,    reduce = sum),
-        wealth_living = at_end(integrand = (; alive, wealth) -> alive == :alive ? wealth : 0.0, reduce = sum))
+    aging = AdvanceAgeStage(layout; absorb_top = false)
+    entry = EntryStage(layout; entry = newborn_distribution(p))
+
+    return survival ∘ receipt ∘ savings ∘ aging ∘ entry
 end
 
 

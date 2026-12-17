@@ -3,8 +3,7 @@
 The **"negative" of rational inattention**: a household that pays to *add*
 dispersion to its next-period wealth — a deliberate mean-preserving spread —
 rather than to sharpen it. This realizes the θ↑ ("diffuse") reading of
-`MeanPreservingSpreadStage` flagged in `EXAMPLES.md` §7 (the one ◐ on the
-opposites table) as a **shipped, solved** example, while staying a pure
+`MeanPreservingSpreadStage` (see `STAGES.md`) as a **shipped, solved** example, while staying a pure
 composition of existing library stages.
 
 The engine is the **same value-function convexity** that drives Vereshchagina–
@@ -36,19 +35,21 @@ the diffusion stage sees that floored (convex) V and seats θ*(x), savings picks
 ## Why this is the dual, not a rebuild of two existing examples
 
 - **`risk_shifting`** gambles via `GaussianLoadingStage` — a *multiplicative*
-  risky **share**: Gaussian rows at mean `a'·(R_f + θμ)`, sd `|a'|·θ·σ`, over the
-  `GaussianLoadingKernel`. Here the lever is `MeanPreservingSpreadStage` — an
-  *additive* Gaussian mean-preserving spread of `b'` (mean `b'`, sd `θ`) over the
-  `MeanPreservingSpreadKernel` row. **Same row family, different subspace.**
+  risky **share**: Gaussian rows at mean `a'·(R_f + θμ)`, sd `|a'|·θ·σ`, over
+  `GaussianRowKernel`'s loading family. Here the lever is
+  `MeanPreservingSpreadStage` — an *additive* Gaussian mean-preserving spread of
+  `b'` (mean `b'`, sd `θ`) over the same kernel's spread family. **Same row family,
+  different subspace.**
 - **`rational_inattention` / `mackowiak_wiederholt`** use the *same* stage
   (`MeanPreservingSpreadStage`) but in the θ↓ **"sharpen"** reading: the dispersion is
-  an unwanted byproduct of a noisy signal, θ = 0 is the perfect-attention
-  benchmark, and θ* is interior only because of the borrowing constraint. Here
+  an unwanted byproduct of a noisy signal, θ = 0 is perfect attention, priced
+  without bound by the mutual-information cost, and θ* is interior because
+  precision is costly but valuable. Here
   θ↑ is the **deliberate** choice — the household wants the spread for its own
   sake (convex-V option value), the opposite economic direction.
 
 So this is `MeanPreservingSpreadStage` exercised on the **opposite side** of the
-continuation's curvature from the RI examples — the §7 sign-flip made concrete.
+continuation's curvature from the RI examples: the same stage chooses more dispersion here and less there.
 
 ## Equilibrium
 

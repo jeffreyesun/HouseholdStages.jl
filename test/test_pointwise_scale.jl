@@ -99,4 +99,7 @@ end
     V = [1.0, 2.0, 3.0]; Λ = [0.2, 0.5, 0.3]
     @test backward!(td, V, nothing) ≈ backward!(ps, copy(V), nothing)
     @test forward!(td, Λ) ≈ forward!(ps, copy(Λ)) ≈ Λ      # forward = 1 ⇒ Λ copied
+
+    # β defaults to 1, which is the identity on V.
+    @test backward!(TimeDiscountingStage(layout), V, nothing) ≈ V
 end

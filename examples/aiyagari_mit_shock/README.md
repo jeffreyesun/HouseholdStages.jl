@@ -44,31 +44,33 @@ tr = mit_shock_transition(; T = 100, A_0 = 1.05,
 4. Iterate the damped Picard step:
    - Build `env_path[t] = (; K = K_t, aiyagari_prices(K_t, A_t)...)`.
    - One call to `solve_transition_given_env_path!(hh, env_path;
-     Λ_0 = Λ_ss^pre, V_T = V_ss^post)` runs the per-period backward
-     sweep then forward sweep with per-period buffers, and returns
-     `tr.moments_path[t].K_supplied` for each `t`.
-   - Damped update: `K_t ← (1 − d) K_t + d K_supplied_t`.
+     Λ_0 = Λ_ss^pre, V_T = V_ss^post)` runs the backward sweep
+     then the forward sweep on one rebuilt chain, and returns
+     `tr.moments_path[t].K_entering` for each `t`: the wealth entering
+     period `t`, the capital that prices it. `K_1` is predetermined by
+     `Λ_ss^pre`.
+   - Damped update: `K_t ← (1 − d) K_t + d K_supplied_t`, with
+     `K_supplied_t` that entering wealth.
 5. Stop when `‖K_supplied − K‖∞ < tol`.
 
-The per-period buffer separation inside
-`solve_transition_given_env_path!` is what makes step 4 safe:
-each forward pass reads the kernel materialised by *its own* backward
-pass at the period-specific env, not the stale kernel from a
-neighbouring period.
+Inside `solve_transition_given_env_path!` each period's backward
+step is re-solved just before its forward step, which is what makes
+step 4 safe: each forward pass reads the kernel its own period's
+backward step built at that period's env.
 
 ## Transition result
 
 ```
-K_ss^pre     = 5.6847
-K_ss^post    = 6.1352
-K[1]   (impact)  = 5.7111
-K[5]             = 5.8348
-K[20]            = 6.0538
-K[50]            = 6.1284
-K[100] (≈end)    = 6.1340
+K_ss^pre     = 5.6791
+K_ss^post    = 6.1305
+K[1]   (impact)  = 5.6559
+K[5]             = 5.8001
+K[20]            = 6.0468
+K[50]            = 6.1236
+K[100] (≈end)    = 6.1286
 ```
 
-Converges in 15 outer iterations at `damping = 0.2`, `tol = 1e-3`.
+Converges in 16 outer iterations at `damping = 0.2`, `tol = 1e-3`.
 Larger damping (≥ 0.3) oscillates near the impact period: the chain
 redistributes mass by shares across three stages, so `K_supplied`
 trails a `K` update by more than one period and the outer loop needs
@@ -111,7 +113,7 @@ The SS-correctness check `⟨𝓔[t], Λ_ss⟩ ≈ K_ss` holds for all `t` (to
 ~4 decimals at `N_w = 400`) — `𝓔[t]` is the K-transpose-propagated
 expectation of the wealth integrand `t` periods out, which against
 the stationary distribution returns the same steady-state aggregate
-the Λ-side `compute_moments` does.
+the block's emitted `K_supplied` moment does.
 
 ### What `expectation_vectors` requires
 

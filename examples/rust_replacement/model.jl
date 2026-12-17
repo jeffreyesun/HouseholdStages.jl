@@ -118,8 +118,9 @@ end
 Build the Rust (1987) engine-replacement block `Choose ∘ FlowCost ∘ Discount ∘ Reset ∘ Advance ∘ Forget`
 (six existing stages, no bespoke stage). The transient `:decision` axis is a singleton at the block
 boundary and full (size 2) inside the choice block — the `LogitChoiceStage` grows it 1 → 2 and
-`ForgetfulSumStage` collapses it back. `mean_mileage = ∫ x dΛ` is attached; the replacement rate is a
-softmax-weighted moment the driver forms from `(V, Λ)` (the `:decision` axis is gone at block end).
+`ForgetfulSumStage` collapses it back. `mean_mileage = ∫ x dΛ` is attached at block end, and the
+choice leaf emits the choice-time mass by mileage, the mass routed to replace, and the choice-time mean
+mileage.
 """
 function rust_household(p = rust_params)
     xgrid = collect(range(0.0, p.x_max; length = p.N_x))
@@ -127,17 +128,22 @@ function rust_household(p = rust_params)
     # The `:decision` axis is transient: a SINGLETON at the period boundary (the block's start and end
     # layout, carried by the leading `Advance`) and FULL (1 = keep, 2 = replace) inside the choice block.
     # `Choose` grows 1 → 2; `Forget` collapses 2 → 1 — the auxiliary-choice-axis pattern, exactly as the
-    # exit composite threads `:exiting`. `Advance` leads on `block`, so the axis is a singleton at the
+    # exit composite threads `:exiting`. `Advance` leads on `layout`, so the axis is a singleton at the
     # period boundary and full only inside the choice.
-    block = GriddedLayout(:mileage => mileage, :decision => Discrete([1]))
+    layout = GriddedLayout(:mileage => mileage, :decision => Discrete([1]))
     full  = GriddedLayout(:mileage => mileage, :decision => Discrete([1, 2]))   # 1 = keep, 2 = replace
 
     # Advance: stochastic deterioration of mileage at the start of the period (decision axis still 1).
-    advance = MarkovStage(block; axis = :mileage, transition_matrix = deterioration_matrix(p))
+    advance = MarkovStage(layout; axis = :mileage, transition_matrix = deterioration_matrix(p)')
 
     # Choose: smooth keep/replace. The cost matrix is all-zeros (origin singleton → 2 destinations); the
     # real payoffs are destination payoffs and so are V-additive — they belong in `FlowCost`, never here.
-    choose = LogitChoiceStage(block, full; axis = :decision, cost_matrix = zeros(1, 2), ε = p.ε)
+    # The moments read the choice the logit stage makes: the choice-time mass by mileage, the mass it
+    # routes to replace, and the choice-time mean mileage.
+    choose = with_moments(LogitChoiceStage(layout, full; axis = :decision, cost_matrix = zeros(1, 2)', ε = p.ε);
+        replace_mass   = at_end((; decision) -> decision == 2 ? 1.0 : 0.0; by = :mileage),
+        choice_mass    = at_end((; decision) -> 1.0; by = :mileage),
+        choice_mileage = at_end(:mileage))
 
     # FlowCost: the contemporaneous cost. KEEP pays operating cost c(x); REPLACE pays RC + c(0).
     flowcost = UtilityStage(full;
@@ -155,8 +161,8 @@ function rust_household(p = rust_params)
     forget = ForgetfulSumStage(full; axis = :decision)
 
     hh = advance ∘ choose ∘ flowcost ∘ discount ∘ reset ∘ forget
-    return define_moments!(hh;
-        mean_mileage = at_end(integrand = :mileage, reduce = sum))   # ∫ x dΛ over the post-reset boundary
+    return moments_at_end(hh;
+        mean_mileage = :mileage)   # ∫ x dΛ over the post-reset boundary
 end
 
 

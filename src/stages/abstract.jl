@@ -1,263 +1,276 @@
-###################
 # Stage protocol #
-###################
-# Stage supertypes, traits, the `@definestage` macro, and the sugar and dependency machinery.
+#================#
+# The stage supertype, its traits, `@definestage`, the leaf constructor and runner, and the env
+# machinery.
 
 "Pure stage configuration. Layout-free; one struct per stage class."
 abstract type AbstractStageSpec end
 
+"A leaf stage's spec, the class `@definestage` builds a stage from between two layouts."
+abstract type AbstractPrimitiveStageSpec <: AbstractStageSpec end
+
+"A primitive spec whose transition acts along one named axis, held in a field `axis::Symbol`; its two boundary layouts may differ on that axis only, and it declares its own `tangent_grade`."
+abstract type AbstractAxisStageSpec <: AbstractPrimitiveStageSpec end
+
+"A primitive spec whose transition acts on no axis — a diagonal or affine map on the state space; its two boundary layouts must be equal, and its `tangent_grade` is `:exact`."
+abstract type AbstractPointwiseStageSpec <: AbstractPrimitiveStageSpec end
+
 "A composite's built state: its components, the layouts they span, the per-component construction data (`interiors`), and any tensors it fuses."
 abstract type AbstractStageBuffer end
 
-"The user-facing layer: a spec bundled with the buffers built between its two boundary layouts."
+"A spec bundled with the buffers built between its two boundary layouts, and the moments seated on it. A leaf answers every operation from its own fields; a composite overrides the handful that read its buffer."
 abstract type AbstractStage end
 
-abstract type AbstractPrimitiveStage <: AbstractStage end
-abstract type AbstractCompositeStage <: AbstractStage end
+# Traits #
+#--------#
 
-"Default buffer eltype. Override for specs that infer T from a parameter or array field."
-default_eltype(::AbstractStageSpec) = Float64
+"The axis a primitive stage's transition acts along, or `nothing` for a pointwise spec; a spec in neither class has no method."
+operative_axis(spec::AbstractAxisStageSpec) = spec.axis
+operative_axis(::AbstractPointwiseStageSpec) = nothing
 
-"The axis a primitive stage's transition acts along, or `nothing` for a spec that acts on no axis."
-function operative_axis end
-
-"The `AbstractStageSpec` type a primitive stage bundles; `@definestage` emits the method."
 function spec_type end
+function stage_type end
+
+"The stages of a chain, the factors of a product, `()` at a leaf."
+components(::AbstractStageSpec) = ()
+components(::AbstractStage)     = ()
+
+_flatmap(f, xs) = mapreduce(f, (a, b) -> (a..., b...), xs; init = ())
 
 """
 How exact a spec's derivatives are at a `Dual` eltype: `:exact` for a smooth map, `:exact_ae` for
-kinks on a measure-zero set, `:wrong_object` for a hard integer policy. A composite takes the worst.
+kinks on a measure-zero set, `:wrong_object` for a hard integer policy; a composite takes the worst,
+and an axis spec declares its own, with no fallback.
 """
-tangent_grade(::AbstractStageSpec) = :exact
+tangent_grade(::AbstractPointwiseStageSpec) = :exact
 tangent_grade(stage::AbstractStage) = tangent_grade(stage.spec)
 _worst_grade(gs) = :wrong_object in gs ? :wrong_object : (:exact_ae in gs ? :exact_ae : :exact)
 
-"Refuse at construction to rebuild a `:wrong_object` spec at a tangent-carrying eltype."
+"Refuse at construction to rebuild a `:wrong_object` spec at a tangent-carrying eltype; the grade is read on every build."
 function _assert_tangent_seatable(spec, ::Type{T}) where {T}
-    carries_tangents(T) && tangent_grade(spec) === :wrong_object && error(
-        "$(typeof(spec)): a Dual-eltype rebuild would silently seat zero-tangent integer kernels. " *
-        "Use LogitChoiceStage (ε > 0), the continuous sibling (ContinuousArgmaxStage / " *
-        "DeterministicContinuousStage), or an explicit lottery.")
+    grade = tangent_grade(spec)
+    carries_tangents(T) && grade === :wrong_object &&
+        error("$(typeof(spec)): a Dual-eltype rebuild would seat zero-tangent integer kernels; use a LogitChoiceStage or a continuous sibling.")
     return nothing
 end
 
 "Check the single-axis regrid invariant: the two boundary layouts agree on every axis but the spec's operative one."
 function assert_regrid_invariant(spec, start_layout, end_layout)
-    @assert axisnames(start_layout) == axisnames(end_layout) "$(typeof(spec)): the two layouts must " *
-        "name the same axes in the same order; got $(axisnames(start_layout)) and $(axisnames(end_layout))."
+    axisnames(start_layout) == axisnames(end_layout) || throw(ArgumentError("$(typeof(spec)): the two layouts must name the same axes in the same order, $(axisnames(start_layout)) against $(axisnames(end_layout))."))
     ax = operative_axis(spec)
     if ax === nothing
-        @assert start_layout == end_layout "$(typeof(spec)) has no operative axis, so its two layouts must be equal."
+        start_layout == end_layout || throw(ArgumentError("$(typeof(spec)) has no operative axis, so its two layouts must be equal$(_layout_mismatch_hint(start_layout, end_layout))."))
     else
-        @assert drop_axis(start_layout, ax) == drop_axis(end_layout, ax) "$(typeof(spec)) may regrid " *
-            "only its operative axis `$ax`; the two layouts differ on some other axis."
+        drop_axis(start_layout, ax) == drop_axis(end_layout, ax) || throw(ArgumentError("$(typeof(spec)) may regrid only its operative axis `$ax`$(_layout_mismatch_hint(start_layout, end_layout))."))
     end
     return nothing
 end
 
-# Stage-keyed delegates #
-#-----------------------#
+"The one eltype invariant, `primal_eltype(T) === eltype(layout)`: a stage carries its layout's precision or a `Dual` over it."
+_assert_precision(spec, ::Type{T}, layout) where {T} = primal_eltype(T) === eltype(layout) ||
+    error("$(typeof(spec)): buffer eltype $T has primal $(primal_eltype(T)) but the layout declares $(eltype(layout)); use `with_precision`.")
 
-"Composite sugar: run the components, threading `env_changed` down to each."
-backward!(stage::AbstractCompositeStage, V_end, env; env_changed::Bool = true) =
-    backward!(stage.buffer, stage.spec, V_end, env; env_changed)
+# Accessors #
+#-----------#
 
-"Composite sugar: push `Λ_start` through the components in order."
-forward!(stage::AbstractCompositeStage, Λ_start::AbstractArray) =
-    forward!(stage.buffer, stage.spec, Λ_start)
+"The layout a stage's `V_start` and `Λ_start` live on."
+start_layout(stage::AbstractStage) = stage.start_layout
 
-# Public accessors #
-#------------------#
+"The layout a stage's `V_end` and `Λ_end` live on; `start_layout` unless the stage regrids."
+end_layout(stage::AbstractStage) = stage.end_layout
 
-"The layout the stage's `V_start`/`Λ_start` live on."
-start_layout(stage::AbstractPrimitiveStage) = stage.start_layout
-start_layout(stage::AbstractCompositeStage) = start_layout(stage.buffer)
-
-"The layout the stage's `V_end`/`Λ_end` live on."
-end_layout(stage::AbstractPrimitiveStage) = stage.end_layout
-end_layout(stage::AbstractCompositeStage) = end_layout(stage.buffer)
-
-"One entry per component — the construction data it needs beyond the two layouts it spans."
-interiors(stage::AbstractCompositeStage) = stage.buffer.interiors
+"Per component, the construction data it needs beyond the two layouts it spans."
+interiors(::AbstractStage) = ()
 
 "The stage's single layout, legal only when it does not regrid."
 function layout(stage::AbstractStage)
-    @assert start_layout(stage) == end_layout(stage) "$(typeof(stage)) regrids, so it has no single " *
-        "layout; ask for `start_layout` or `end_layout`."
+    start_layout(stage) == end_layout(stage) || throw(ArgumentError("$(typeof(stage)) regrids, so it has no single layout; ask for `start_layout` or `end_layout`."))
     return start_layout(stage)
 end
 
-"Read the layout-shaped output buffers."
-V_start_buffer(stage::AbstractPrimitiveStage) = stage.scratch.V_start
-Λ_end_buffer(stage::AbstractPrimitiveStage)   = stage.scratch.Λ_end
+"The buffer `backward!` writes, which no adjoint touches; a composite's is its first component's, or its fused tensor."
+V_start_buffer(stage::AbstractStage) = stage.scratch.V_start
+"The buffer `forward!` writes, which no adjoint touches; a composite's is its last component's, or its fused tensor."
+Λ_end_buffer(stage::AbstractStage)   = stage.scratch.Λ_end
 
-# Generic `bundle` fallback; `@definestage` emits the per-spec method.
-function bundle(spec::AbstractStageSpec, ::AbstractLayout, ::AbstractLayout)
-    error("bundle not implemented for $(typeof(spec))")
-end
+Base.eltype(stage::AbstractStage) = eltype(V_start_buffer(stage))
 
-# Primitive stage protocol — `(spec, start_layout, end_layout)` dispatch #
-#-----------------------------------------------------------------------#
+"The arrays a leaf stores for a moment integrand to read off `cell`, by name."
+persisted(::AbstractStage) = (;)
 
-"Stamp out a primitive stage's wrapper struct, its constructors, its `spec_type` trait, and its `bundle` methods."
+# Solve ops — what a leaf's `backward!` runs #
+#--------------------------------------------#
+
+"The payloads a solve op runs on, the written one first, read off `stage` by the leaf."
+function inputs end
+
+"How a solve op meets its payloads: `Val(:stratumwise)` runs it once per stratum of the operative axis, `Val(:whole)` once over whole payloads."
+function granularity end
+
+run_op!(op, payloads::Vararg{Any, K}; dims) where {K} = _run_op!(granularity(op), op, payloads...; dims)
+_run_op!(::Val{:stratumwise}, op, payloads::Vararg{Any, K}; dims) where {K} = stratified!(op, payloads...; dims)
+_run_op!(::Val{:whole}, op, payloads::Vararg{Any, K}; dims) where {K}       = op(payloads...)
+
+struct PullBackOp end
+
+inputs(::PullBackOp, stage, V_end) = (stage.scratch.V_start, stage.kernel, V_end, stage.scratch.kernel_scratch)
+granularity(::PullBackOp) = Val(:whole)
+(::PullBackOp)(V_start, kernel, V_end, ks) = backward!(V_start, kernel, V_end; scratch = ks)
+
+solve_op(::AbstractStage, env) = PullBackOp()
+
+"The fields a leaf refills before each solve."
+fields(::AbstractStage) = ()
+
+"Copy resolved field values into the kernel's own slots."
+reseat!(::AbstractStage) = nothing
+
+# Leaf stages #
+#-------------#
+
+"Define a leaf stage: its struct with the regrid check in the constructor, the three constructors a user calls, `spec_type`, `stage_type`, and the spec's docstring carried to the exported name."
 macro definestage(stage_name, spec_name)
-    spec_e     = esc(spec_name)
-    stg_e      = esc(stage_name)
-    bundle_e   = esc(:bundle)
-    spectype_e = esc(:spec_type)
+    spec_e, stg_e = esc(spec_name), esc(stage_name)
     return quote
-        mutable struct $stg_e{Spec<:$spec_e, L1<:AbstractLayout, L2<:AbstractLayout, K, Sc, C} <: AbstractPrimitiveStage
+        $spec_e <: AbstractAxisStageSpec && !hasfield($spec_e, :axis) &&
+            error(string($spec_e, " is an AbstractAxisStageSpec with no `axis` field; name one, or define `operative_axis` for it."))
+        struct $stg_e{Spec<:$spec_e, L1<:AbstractLayout, L2<:AbstractLayout, K, Sc, C, M} <: AbstractStage
             spec         :: Spec
             start_layout :: L1
             end_layout   :: L2
             kernel       :: K
             scratch      :: Sc
             cache        :: C
+            moments      :: M
 
-            function $stg_e{Spec, L1, L2, K, Sc, C}(spec, start_layout, end_layout,
-                                                    kernel, scratch, cache) where {Spec<:$spec_e,
-                                                    L1<:AbstractLayout, L2<:AbstractLayout, K, Sc, C}
+            function $stg_e(spec::$spec_e, start_layout::AbstractLayout, end_layout::AbstractLayout,
+                            kernel, scratch, cache, moments::NamedTuple)
                 assert_regrid_invariant(spec, start_layout, end_layout)
-                return new{Spec, L1, L2, K, Sc, C}(spec, start_layout, end_layout,
-                                                   kernel, scratch, cache)
+                return new{typeof(spec), typeof(start_layout), typeof(end_layout), typeof(kernel),
+                           typeof(scratch), typeof(cache), typeof(moments)}(
+                    spec, start_layout, end_layout, kernel, scratch, cache, moments)
             end
         end
-        function $stg_e(spec::$spec_e, start_layout::AbstractLayout, end_layout::AbstractLayout,
-                        ::Type{T}=default_eltype(spec)) where {T}
-            _assert_tangent_seatable(spec, T)
-            kernel  = allocate_kernel(spec, T, start_layout, end_layout)
-            scratch = merge(allocate_scratch(spec, T, start_layout, end_layout),
-                            (kernel_scratch = kernel_scratch(kernel, start_layout, end_layout, T),))
-            return $stg_e(spec, start_layout, end_layout, kernel, scratch,
-                          allocate_cache(spec, T, start_layout, end_layout))
-        end
-        $spectype_e(::Type{<:$stg_e}) = $spec_e
-        $bundle_e(spec::$spec_e, start_layout::AbstractLayout, end_layout::AbstractLayout) =
-            $stg_e(spec, start_layout, end_layout)
-        $bundle_e(spec::$spec_e, start_layout::AbstractLayout, end_layout::AbstractLayout, ::Type{T}) where {T} =
-            $stg_e(spec, start_layout, end_layout, T)
-        # The exported name is the bundled stage; carry the spec's docstring to it so `@doc <X>Stage`
-        # resolves. The spec is documented above its own definition, before this macro is called.
-        @doc (@doc $spec_e) $stg_e
+        $stg_e(spec::$spec_e, start_layout::AbstractLayout, end_layout::AbstractLayout,
+               ::Type{T} = eltype(start_layout), menu::NamedTuple = (;)) where {T} =
+            HouseholdStages._build_leaf($stg_e, spec, start_layout, end_layout, T, menu)
+        $stg_e(start_layout::AbstractLayout, end_layout::AbstractLayout; kwargs...) =
+            $stg_e($spec_e(; kwargs...), start_layout, end_layout)
+        $stg_e(layout::AbstractLayout; kwargs...) = $stg_e(layout, layout; kwargs...)
+        HouseholdStages.spec_type(::Type{<:$stg_e})  = $spec_e
+        HouseholdStages.stage_type(::Type{<:$spec_e}) = $stg_e
+        $(esc(:(@doc (@doc $spec_name) $stage_name)))
     end
 end
 
-# Positional and kwarg sugar, defined once over the supertype.
+"Build the leaf `S` between two layouts at buffer eltype `T`, carrying `menu`'s moments; the three constructors `@definestage` emits reach it."
+function _build_leaf(::Type{S}, spec::AbstractPrimitiveStageSpec, start_layout::AbstractLayout,
+                     end_layout::AbstractLayout, ::Type{T}, menu::NamedTuple) where {S<:AbstractStage, T}
+    _assert_tangent_seatable(spec, T)
+    _assert_precision(spec, T, start_layout)
+    kernel  = allocate_kernel(spec, T, start_layout, end_layout)
+    scratch = merge(allocate_scratch(spec, T, start_layout, end_layout),
+                    (kernel_scratch = kernel_scratch(kernel, start_layout, end_layout, T),))
+    cache   = allocate_cache(spec, T, start_layout, end_layout)
+    bare    = S(spec, start_layout, end_layout, kernel, scratch, cache, (;))
+    reseat!(bare)
+    isempty(menu) && return bare
+    return S(spec, start_layout, end_layout, kernel, scratch, cache, seed_moments(menu, bare))
+end
 
-"Six-field form that infers the type parameters and hands them to the inner constructor."
-(::Type{S})(spec, start_layout, end_layout, kernel, scratch, cache) where {S<:AbstractPrimitiveStage} =
-    S{typeof(spec), typeof(start_layout), typeof(end_layout), typeof(kernel), typeof(scratch),
-      typeof(cache)}(spec, start_layout, end_layout, kernel, scratch, cache)
+bundle(spec::AbstractPrimitiveStageSpec, start_layout::AbstractLayout, end_layout::AbstractLayout,
+       ::Type{T} = eltype(start_layout)) where {T} =
+    stage_type(typeof(spec))(spec, start_layout, end_layout, T)
+bundle(spec::AbstractPrimitiveStageSpec, start_layout::AbstractLayout, end_layout::AbstractLayout,
+       menu::NamedTuple, ::Type{T} = eltype(start_layout)) where {T} =
+    stage_type(typeof(spec))(spec, start_layout, end_layout, T, menu)
 
-"Build a primitive stage between two layouts from its spec's keyword arguments."
-(::Type{S})(start_layout::AbstractLayout, end_layout::AbstractLayout; kwargs...) where {S<:AbstractPrimitiveStage} =
-    S(spec_type(S)(; kwargs...), start_layout, end_layout)
-
-"Build a primitive stage that does not regrid: one layout is sugar for the equal pair."
-(::Type{S})(layout::AbstractLayout; kwargs...) where {S<:AbstractPrimitiveStage} =
-    S(layout, layout; kwargs...)
-
-"""
-Refuse to run a stage on a boundary field whose float precision disagrees with the stage's own — the
-signature of feeding a `Float32` field into a block built at `Float64` (the kwarg sugar's default),
-which would otherwise run the field silently at the stage's precision. Build the block at the intended
-eltype through the explicit path (`Stage(spec, start, end, T)` / `bundle(spec, start, end, T)`).
-Integer and other non-float boundaries are left to promote as before.
-"""
+"A boundary field of another float precision is refused; a non-float one promotes."
 @inline function _assert_boundary_eltype(stage, boundary)
     Sb = primal_eltype(eltype(V_start_buffer(stage)))
     Bd = primal_eltype(eltype(boundary))
-    (Sb <: AbstractFloat && Bd <: AbstractFloat && Sb !== Bd) && error(
-        "HouseholdStages: eltype mismatch — a $(eltype(boundary)) field was passed into a " *
-        "$(eltype(V_start_buffer(stage)))-built $(nameof(typeof(stage))). These must agree. Build the " *
-        "block at the intended precision through the explicit-eltype path — " *
-        "`Stage(spec, start, end, $(Bd))` or `bundle(spec, start, end, $(Bd))` — not the kwarg sugar, " *
-        "which defaults to Float64 and would run the mismatched field silently at the stage's precision.")
+    (Sb <: AbstractFloat && Bd <: AbstractFloat && Sb !== Bd) &&
+        error("HouseholdStages: a $(eltype(boundary)) field met a $(eltype(V_start_buffer(stage)))-built $(nameof(typeof(stage))); convert the field to $Sb.")
     return nothing
 end
 
-"Primitive stateful sugar: run the functional core with the stage's own `kernel`, `scratch` and `cache`, store the kernel it returns back on the stage, and return just `V_start`."
-function backward!(stage::AbstractPrimitiveStage, V_end, env; env_changed::Bool = true)
+"Leaf runner: refill, reseat if anything moved, retain `V_end` for the moments, run the solve op; returns the leaf's own `V_start`."
+function backward!(stage::AbstractStage, V_end, env; env_changed = nothing)
     _assert_boundary_eltype(stage, V_end)
-    _, kernel = backward!(stage.scratch.V_start, stage.spec, stage.start_layout, stage.end_layout, V_end;
-                          env, kernel=stage.kernel,
-                          scratch=stage.scratch, cache=stage.cache, env_changed)
-    stage.kernel = kernel
+    _refill!(fields(stage), env, env_changed) && _reseat_or_unfill!(stage)
+    retain_V_end!(stage.moments, V_end)
+    op = solve_op(stage, env)
+    run_op!(op, inputs(op, stage, V_end)...; dims = _dims(stage.spec, stage.start_layout))
     return stage.scratch.V_start
 end
 
-"Primitive stateful sugar: apply the kernel the last `backward!` built to `Λ_start`."
-function forward!(stage::AbstractPrimitiveStage, Λ_start::AbstractArray)
+_refill!(fields::Tuple, env, env_changed) =
+    mapreduce(f -> refill!(f, env; env_changed), |, fields; init = false)
+
+"Reseat `stage`; a reseat that throws leaves every field unfilled, so no later sweep trusts the fill it refused."
+function _reseat_or_unfill!(stage::AbstractStage)
+    try
+        reseat!(stage)
+    catch
+        foreach(f -> (f.filled_at = Unfilled()), fields(stage))
+        rethrow()
+    end
+end
+
+_dims(::AbstractPointwiseStageSpec, ::GriddedLayout) = nothing
+_dims(spec::AbstractAxisStageSpec, start_layout::GriddedLayout) = Val(axis_position(start_layout, operative_axis(spec)))
+
+"Apply the kernel the last `backward!` seated to `Λ_start`."
+function forward!(stage::AbstractStage, Λ_start::AbstractArray)
     _assert_boundary_eltype(stage, Λ_start)
     return forward!(stage.scratch.Λ_end, stage.spec, stage.start_layout, stage.end_layout, Λ_start;
                     kernel=stage.kernel, scratch=stage.scratch)
 end
 
-"Default forward pass: apply the kernel the last `backward!` built."
 forward!(Λ_end, ::AbstractStageSpec, ::GriddedLayout, ::GriddedLayout, Λ_start; kernel, scratch) =
     (forward!(Λ_end, kernel, Λ_start; scratch = scratch.kernel_scratch); Λ_end)
+
+forward!(stage::AbstractStage, Λ::GriddedPopulation) =
+    GriddedPopulation(forward!(stage, masses(Λ)))
 
 # Dependency machinery #
 #----------------------#
 
-"The `env` fields the Spec type itself reads. Concrete specs override."
+"The `env` fields the spec type itself reads."
 static_env_deps(::Type{<:AbstractStageSpec}) = NamedTuple()
 
-"Names of `env` fields read by this stage — static deps ∪ env-resolved spec fields."
+"Names of the `env` fields a stage reads: its static deps, its env-resolved spec fields, its moments' and its components'."
 function effective_env_slice(spec::AbstractStageSpec)
-    static = keys(static_env_deps(typeof(spec)))
-    return Tuple(unique((static..., _env_field_names(spec)...)))
+    own = (keys(static_env_deps(typeof(spec)))..., _env_field_names(spec)...)
+    return Tuple(unique((own..., _flatmap(effective_env_slice, components(spec))...)))
 end
-effective_env_slice(stage::AbstractStage) = effective_env_slice(stage.spec)
+effective_env_slice(stage::AbstractStage) =
+    Tuple(unique((effective_env_slice(stage.spec)..., _moment_env_keys(stage)...)))
 
-"The deduplicated union of `effective_env_slice` over sub-specs."
-_union_env_slices(specs) = Tuple(unique(Iterators.flatten(effective_env_slice(s) for s in specs)))
+_env_field_names(spec::AbstractStageSpec) =
+    _flatmap(env_keys, ntuple(i -> getfield(spec, i), fieldcount(typeof(spec))))
 
-"Marker wrapping a Symbol that names an `env` field; a spec field holds either a literal value or a `FromEnv(:key)`."
-struct FromEnv
-    key :: Symbol
-end
-
-"Resolve a stage-parameter field: pass through if literal, look up in `env` if `FromEnv`."
-resolve(val, env)            = val
-resolve(fe::FromEnv, env)    = env[fe.key]
-# A `FromEnv` marker survives a resolve with no env.
-resolve(fe::FromEnv, ::Nothing) = fe
-
-"Names of the `env` fields the spec currently reads, one per `FromEnv` marker it holds."
-function _env_field_names(spec::AbstractStageSpec)
-    fields = (getfield(spec, fn) for fn in fieldnames(typeof(spec)))
-    return Tuple(f.key for f in fields if f isa FromEnv)
-end
-
-"Check that `env` provides every field in `effective_env_slice(spec)`."
-function validate_env(spec::AbstractStageSpec, env)
-    needed = effective_env_slice(spec)
+"Check that `env` provides every field in `effective_env_slice(x)`."
+function validate_env(x::Union{AbstractStageSpec, AbstractStage}, env)
+    needed = effective_env_slice(x)
     missing_keys = Symbol[k for k in needed if !haskey(env, k)]
     isempty(missing_keys) ||
         error("env is missing required fields: $missing_keys; provided: $(keys(env))")
     return nothing
 end
-validate_env(stage::AbstractStage, env) = validate_env(stage.spec, env)
 
-"Prototype NamedTuple whose names are `effective_env_slice(spec)`; values `nothing`."
-function env_schema(spec::AbstractStageSpec)
-    names = effective_env_slice(spec)
+"A `NamedTuple` of `nothing`s under every env field `x` reads, the names `make_env` requires."
+function env_schema(x::Union{AbstractStageSpec, AbstractStage})
+    names = effective_env_slice(x)
     return NamedTuple{names}(ntuple(_ -> nothing, length(names)))
 end
-env_schema(stage::AbstractStage) = env_schema(stage.spec)
 
-"Construct an env NamedTuple from kwargs, validated against `effective_env_slice(spec)`."
-function make_env(spec::AbstractStageSpec; kwargs...)
-    needed   = effective_env_slice(spec)
+"Construct an env NamedTuple from kwargs, validated against `effective_env_slice(x)`."
+function make_env(x::Union{AbstractStageSpec, AbstractStage}; kwargs...)
+    needed   = effective_env_slice(x)
     provided = keys(kwargs)
     missing_keys = Symbol[k for k in needed if !(k in provided)]
     isempty(missing_keys) ||
         error("make_env: missing required env fields: $missing_keys; provided: $(collect(provided))")
     return NamedTuple(kwargs)
 end
-make_env(stage::AbstractStage; kwargs...) = make_env(stage.spec; kwargs...)
-
-# Push a population through a stage: unwrap to the raw masses, apply `forward!`, rewrap.
-forward!(stage::AbstractStage, Λ::GriddedPopulation) =
-    GriddedPopulation(forward!(stage, masses(Λ)))

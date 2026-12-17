@@ -18,26 +18,21 @@ using Printf
 
 """
 The seated accept/reject policy of a solved McCall household: the `(N_w, 2)` array of
-chosen `:emp` indices (1 = unemployed, 2 = employed) per `(wage, origin-emp)` cell.
-The unique policy-bearing leaf is the `AcceptReject` `ArgmaxStage` (no savings stage
-in this chain), so we pluck it by the `policy` method rather than a positional index.
+1.0 where the `:emp` destination is chosen per `(wage, origin-emp)` cell. The
+`AcceptReject` `ArgmaxStage` leads the chain, and its `emp_next` policy is tabulated on
+the start layout.
 """
-function accept_policy(hh)
-    leaves = filter(s -> !(s isa HouseholdStages.ChainStage) &&
-                         hasmethod(HouseholdStages.policy, Tuple{typeof(s)}),
-                    collect(hh.buffer.stages))
-    return HouseholdStages.policy(only(leaves))
-end
+accept_policy(res) = res.policies.accept
 
 """
 The reservation wage: the lowest wage at which an UNEMPLOYED origin (`:emp` column 1)
-chooses to accept (destination index 2 = employed). Returns `Inf` if no offer is
-accepted. Also returns the per-wage accept indicator for the monotonicity check.
+chooses to accept (destination employed). Returns `Inf` if no offer is accepted. Also
+returns the per-wage accept indicator for the monotonicity check.
 """
-function reservation_wage(hh, p = mccall_params)
+function reservation_wage(res, p = mccall_params)
     grid   = wage_grid(p)
-    pol    = accept_policy(hh)            # (N_w, 2): [:, 1] = unemployed origin
-    accept = pol[:, 1] .== 2             # accept iff destination = employed
+    pol    = accept_policy(res)           # (N_w, 2): [:, 1] = unemployed origin
+    accept = pol[:, 1] .== 1              # accept iff the chosen destination is employment
     idx    = findfirst(accept)
     w_star = isnothing(idx) ? Inf : grid[idx]
     return (; w_star, accept, grid)
@@ -60,7 +55,7 @@ function mccall_steady_state(p = mccall_params; verbosity = 1)
 
     employment = m.employment
     mean_wage  = employment > 0 ? m.wage_emp / employment : NaN
-    rw         = reservation_wage(hh, p)
+    rw         = reservation_wage(res, p)
 
     if verbosity > 0
         @printf("  ΣΛ            = %.6f\n", sum(res.Λ))

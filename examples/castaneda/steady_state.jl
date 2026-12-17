@@ -10,77 +10,76 @@
 #       Bellman backward iteration is a contraction and `solve_vfi_…!` runs
 #       to a fixed point unchanged.
 #
-#   (2) A CUSTOM DEMOGRAPHICS FORWARD LOOP (this file). One pass of the block's
-#       `forward!` ages every household, applies the survival hazard (deceased
-#       mass bleeds off the age axis), and resolves earnings/receipt/savings.
-#       The driver then closes the demographics the block deliberately does
-#       NOT: it computes the deceased mass and their wealth marginal, and
-#       re-injects an equal NEWBORN mass at age 1 carrying that wealth as
-#       ACCIDENTAL BEQUESTS, with earnings drawn from the ergodic earnings
-#       distribution. Mass injected ≡ mass deceased, so `ΣΛ = 1` is preserved
-#       exactly. This is rolled by hand, mirroring the life_cycle finite-horizon
-#       sweep — no bespoke stage.
+#   (2) THE DEMOGRAPHICS OUTER LOOP (this file). The block's chain ends in an
+#       `EntryStage` reading `env.newborn`; its `MarkovStage(:age)` bleeds the
+#       deceased off the age axis, and its `bequest_w` `at_start` moment reports
+#       the deceased's wealth marginal. That marginal becomes the next newborn
+#       inflow — at age 1, carrying the deceased's wealth as ACCIDENTAL BEQUESTS,
+#       with earnings drawn from the ergodic earnings distribution. The inflow
+#       depends on the distribution it helps determine, so the driver iterates on
+#       it: `solve_lambda_steady_state_given_env!` at the current inflow, the
+#       bequest moment at the solved distribution, then the next inflow. One death
+#       funds one newborn, so the stationary population carries unit mass.
 
 include("model.jl")
 
 using Printf
 
 """
-Solve the Castañeda steady state: backward VFI on the block, then iterate the
-custom demographics forward map to its stationary distribution.
+Solve the Castañeda steady state: backward VFI on the block, then an outer loop on the
+newborn inflow that closes the demographics.
 
-The demographics map, per pass, is
-
-    Λ⁺ = block.forward(Λ) ;   Λ⁺[:, :, 1] += beq(Λ) ⊗ π_earn
-
-where `beq(Λ)[w]` is the wealth marginal of the households who die this pass —
-retirees who fail the survival draw (`(1 − surv_ret)` of each retired age) plus
-the entire maximum-age cohort. Their mass is injected as newborns at age 1, so
-`Σ beq = ` deceased mass `= ` mass the age Markov bled off, and `ΣΛ` is fixed.
+The block's `EntryStage` reads the newborn inflow `env.newborn`; the age Markov bleeds
+the deceased off the age axis and its `bequest_w` moment reports the wealth marginal of
+that mass. The driver iterates to the fixed point: `solve_lambda_steady_state_given_env!`
+at the current inflow, the bequest moment at the solved Λ, the next inflow built from it
+— renormalizing Λ to unit mass each pass. At the fixed point one death funds one newborn:
+the inflow equals the deceased mass and ΣΛ = 1.
 """
 function castaneda_steady_state(p = castaneda_params;
                                 tol = 1e-10, max_iter = 50_000, verbosity = 1)
-    hh  = castaneda_household(p)
-    env = castaneda_env(p)
+    hh       = castaneda_household(p)
+    base_env = castaneda_env(p)
+    nw, ne, na = p.N_w, length(p.e_grid), p.N_age
+    π0       = earnings_stationary(p)
 
-    # (1) Backward VFI — terminal condition baked into the age matrix's zero row.
+    # Newborn inflow guess: unit mass at age 1, zero wealth, ergodic earnings.
+    newborn = zeros(nw, ne, na)
+    newborn[1, :, 1] .= π0
+    env = merge(base_env, (; newborn))
+
+    # (1) Backward VFI — terminal condition baked into the age matrix's zero row. The
+    # entry stage is the identity on V, so the value recursion is unchanged.
     vfi = solve_vfi_steady_state_given_env!(hh, env)
 
-    # (2) Custom demographics forward loop.
-    nw, ne, na = p.N_w, length(p.e_grid), p.N_age
-    π0 = earnings_stationary(p)
-    death_haz = 1 - p.surv_ret
-    retired   = p.retire_age:(na - 1)        # ages that face the survival hazard
-
-    # Newborns start at age 1, zero wealth, ergodic earnings; iterate to stationarity.
-    Λ = zeros(nw, ne, na)
-    Λ[1, :, 1] .= π0
-
-    diff, iters = Inf, 0
+    # (2) Demographics outer loop on the newborn inflow. The inner solve is the chain's
+    # stationary Λ at the current `env.newborn`; the block's `bequest_w` moment at that Λ
+    # gives the next inflow, and the loop closes when the inflow stops moving.
+    diff, iters, Λ = Inf, 0, nothing
     while diff > tol
-        # Accidental-bequest wealth marginal of this pass's deceased.
-        beq = zeros(nw)
-        for a in retired
-            @views beq .+= death_haz .* vec(sum(Λ[:, :, a]; dims = 2))
-        end
-        @views beq .+= vec(sum(Λ[:, :, na]; dims = 2))   # oldest cohort: certain death
-
-        Λ_new = forward!(hh, Λ)          # block forward: age, kill, earn, save
-        @views Λ_new[:, :, 1] .+= beq * π0'              # re-inject newborns with bequests
-
-        diff = maximum(abs, Λ_new .- Λ)
-        Λ .= Λ_new
-        iters += 1
+        lam = solve_lambda_steady_state_given_env!(hh; Λ_init = Λ, tol)
+        Λ   = lam.Λ ./ sum(lam.Λ)            # unit stationary population
+        compute_moments!(hh, Λ, env)         # pair the bequest moment with this distribution
+        beq = moments(hh).bequest_w          # wealth marginal of the deceased
+        newborn_new = zeros(nw, ne, na)
+        @views newborn_new[:, :, 1] .= beq * π0'  # newborns carry the deceased's wealth as bequests
+        diff    = maximum(abs, newborn_new .- newborn)
+        newborn = newborn_new
+        env     = merge(base_env, (; newborn))
+        backward!(hh, vfi.V, env)            # reseat the entry inflow for the next pass
+        iters  += 1
         iters == max_iter && error("castaneda demographics loop failed to converge (diff = $diff)")
     end
 
-    K = compute_moments(hh, Λ, env).K_supplied
+    # The final pairing reads K_supplied at the block's start boundary against the stationary
+    # Λ — the unit-mass population the block acts on, newborn inflow included.
+    compute_moments!(hh, Λ, env)
+    K = moments(hh).K_supplied
 
-    # Diagnostics: population age distribution and mean wealth by age.
-    age_mass  = [sum(@view Λ[:, :, a]) for a in 1:na]
-    w_grid    = axis_grid(start_layout(hh), :wealth)
-    age_wealth = [age_mass[a] > 0 ? sum(w_grid .* vec(sum(@view Λ[:, :, a]; dims = 2))) / age_mass[a] : 0.0
-                  for a in 1:na]
+    # Diagnostics: the block's age moments, paired with the same stationary Λ.
+    m          = moments(hh)
+    age_mass   = m.age_mass
+    age_wealth = [age_mass[a] > 0 ? m.age_wealth_sum[a] / age_mass[a] : 0.0 for a in 1:na]
 
     if verbosity > 0
         @printf "Castañeda steady state (β=%.2f σ=%.1f r=%.3f, N_age=%d, retire=%d, surv_ret=%.2f)\n" p.β p.σ p.r p.N_age p.retire_age p.surv_ret

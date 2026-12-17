@@ -72,13 +72,13 @@ function habit_household(p = HabitParams())
                  :income => Discrete(p.y_grid))
     # Pre-choice stages see `:savings_choice` as a SINGLETON (block boundary); the choice-block stages
     # see it FULL (the candidate-b' grid). `Choose` grows 1→N_w, `Forget` collapses N_w→1.
-    block = GriddedLayout(axes_base..., :savings_choice => Discrete([1]))
+    layout = GriddedLayout(axes_base..., :savings_choice => Discrete([1]))
     full  = GriddedLayout(axes_base..., :savings_choice => Discrete(collect(1:p.N_w)))
 
-    shock   = MarkovStage(block; axis = :income, transition_matrix = p.P_y)
-    receipt = WealthChangeStage(block;                                    # cash-on-hand x = (1+r)a + w·y
+    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y')
+    receipt = WealthChangeStage(layout;                                    # cash-on-hand x = (1+r)a + w·y
         wealth_post = (; wealth, income) -> (1 + p.r) * wealth + p.w * income)   # defaults: (; axis = :wealth)
-    choose  = ArgmaxStage(block, full; axis = :savings_choice, reward = zeros(p.N_w, 1))
+    choose  = ArgmaxStage(layout, full; axis = :savings_choice, reward = zeros(p.N_w, 1))
     felicity = UtilityStage(full; utility = (; wealth, savings_choice, habit) ->     # u(c, S), c = x − b'
         u_habit(wealth - wgrid[Int(savings_choice)], habit, p))
     discount = TimeDiscountingStage(full; β = p.β)
@@ -89,7 +89,7 @@ function habit_household(p = HabitParams())
     forget   = ForgetfulSumStage(full; axis = :savings_choice)
 
     hh = shock ∘ receipt ∘ choose ∘ felicity ∘ discount ∘ habitup ∘ setliq ∘ forget
-    return define_moments!(hh;
-        mean_wealth = at_end(integrand = :wealth, reduce = sum),
-        mean_habit  = at_end(integrand = :habit,  reduce = sum))
+    return moments_at_end(hh;
+        mean_wealth = :wealth,
+        mean_habit  = :habit)
 end

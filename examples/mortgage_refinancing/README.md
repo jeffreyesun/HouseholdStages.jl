@@ -28,11 +28,12 @@ IncomeShock ∘ HousePriceShock ∘ Receipt ∘ [ ChooseM' ∘ LTVGate ∘ Pay �
 | `Forget` | `ForgetfulSumStage` (`:refi_choice`) | Collapses the auxiliary axis. |
 | `ConsumptionSavings` | `ConsumptionSavingsStage` (`:wealth`) | Picks next-period liquid `a'`; `c = a_post − a'`, CRRA. |
 
-Moments attached with `define_moments!`: `mean_wealth`, `mean_mortgage`. The
-**refinancing rate** `∫ 1{m'≠m} dΛ` is a *transition* statistic — both
+Moments attached to the block: `mean_wealth`, `mean_mortgage`, and `refi_mass`
+(`∫ 1{m'≠m} dΛ`). The **refinancing rate** is a *transition* statistic — both
 refinancers and keepers land on `cell.mortgage = m'`, invisible to an `at_end`
-integrand — recovered driver-side from the choice policy and the distribution
-entering the choice (`steady_state.jl`).
+integrand — so `refi_mass` is attached `at_start` on `Pay`, where the chosen
+balance `:refi_choice` and the old balance `:mortgage` are both live;
+`steady_state.jl` divides it by the block's `total_mass` moment.
 
 ## Why the auxiliary-choice axis (and not the default/buy-home pattern)
 

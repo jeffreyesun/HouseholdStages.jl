@@ -21,15 +21,13 @@ function menzio_shi_steady_state(p = params; verbosity = 1)
     hh  = menzio_shi_household(p)
     env = menzio_shi_env(p)
     res = solve_steady_state_given_env!(hh, env)
-    m   = compute_moments(hh, res.Λ, env)
+    m   = res.moments
 
     emp_rate  = 1 - m.unemp_rate
     mean_wage = m.wage_bill / emp_rate
 
-    # Λ is (wealth, submarket, target). Marginal over :submarket = the wage ladder.
-    sub = submarket_levels(p)
-    by_sub = vec(sum(res.Λ; dims = (1, 3)))   # mass at each submarket level
-    by_sub ./= sum(by_sub)
+    # Mass at each submarket level — the wage ladder.
+    by_sub = m.mass_by_sub ./ sum(m.mass_by_sub)
 
     if verbosity > 0
         @printf "Menzio–Shi OTJ directed search (r = %.3f, b = %.2f, ε = %.3f, sep = %.2f)\n" p.r p.benefit p.ε p.sep

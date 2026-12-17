@@ -25,13 +25,6 @@ include("model.jl")
 using Printf
 
 """
-Marginal occupation share of `Λ`: `q(a) = ∫ 1{occupation = a} dΛ` (the
-occupation axis is the second of the (income, occupation) layout). This is
-the realized unconditional choice distribution.
-"""
-occupation_share(Λ) = vec(sum(Λ; dims = 1))
-
-"""
 Solve the discrete-RI occupation-choice steady state at a FIXED attention
 prior `q` (default uniform). One inner V/Λ solve at `env = (; λ, q)`; reports
 occupation shares, mean income, and the RI choice policy. Returns the
@@ -43,7 +36,7 @@ function discrete_ri_steady_state(p = discrete_ri_params;
     hh  = discrete_ri_household(p)
     env = (; λ, q)
     res = solve_steady_state_given_env!(hh, env)
-    m   = compute_moments(hh, res.Λ, env)
+    m   = res.moments
     P   = ri_choice_probs(hh)                 # (income, origin-occ, dest-occ)
 
     if verbosity > 0
@@ -81,7 +74,7 @@ function discrete_ri_endogenous_prior(p = discrete_ri_params;
             solve_steady_state_given_env!(hh, env) :
             solve_steady_state_given_env!(hh, env; V_init = V, Λ_init = Λ)
         (; V, Λ) = res
-        q_new = occupation_share(Λ)
+        q_new = [res.moments.safe_share, res.moments.persistent_share, res.moments.career_share]
         q_err = maximum(abs, q_new .- q); iters += 1
         verbosity > 1 && @printf "  iter %d: q = [%.4f, %.4f, %.4f], q_err = %.2e\n" iters q[1] q[2] q[3] q_err
         q_err <= tol && (q = q_new; break)

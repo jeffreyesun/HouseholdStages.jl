@@ -26,10 +26,10 @@ function risk_shifting_steady_state(p = risk_shifting_params; w = p.w, a_floor =
     hh  = risk_shifting_household(p)
     env = risk_shifting_env(p; w, a_floor)
     res = solve_steady_state_given_env!(hh, env)
-    m   = compute_moments(hh, res.Λ, env)
+    m   = res.moments
 
-    θ    = HouseholdStages.policy(risk_shifting_gamble_stage(hh))   # project-risk θ*(x)
-    grid = GriddedContinuous(p.a_min, p.a_max, p.N_a; spacing = :log).grid
+    θ    = res.policies.risk                         # project-risk θ*(x)
+    grid = axis_grid(start_layout(hh), :wealth)             # the block's wealth grid
 
     # Poor (near the floor) vs rich (top decile) average project risk.
     fl       = findfirst(>=(a_floor), grid)

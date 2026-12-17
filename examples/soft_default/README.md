@@ -3,7 +3,7 @@
 A consumer-default / debt model where the household **smoothly scales its
 probability of default** at a convex cost, built from existing library stages
 only. This is the **soft** reading of the default margin; the hard, discrete
-repay-vs-default stopping problem (Eaton–Gersovitz / Arellano) is §5's
+repay-vs-default stopping problem (Eaton–Gersovitz / Arellano) is the
 `DefaultStage` (see `examples/default`).
 
 ## Mechanism
@@ -88,7 +88,7 @@ default calibration (`β = 0.98`, `κ = 0.2`, `σ = 2`, `r = 0.02`,
 - `mass(Λ) = 1.000000` (mass-conserving); no mass piles at the grid top.
 - Distribution spans the grid: ~`69%` in debt (`w < 0`), ~`31%` holding positive
   assets; mean wealth ≈ `−0.06`.
-- Average default probability `θ̄ ≈ 0.090`, **interior** (`θ* ∈ [0, 0.23]`, never
+- Average default probability `θ̄ ≈ 0.089`, **interior** (`θ* ∈ [0, 0.23]`, never
   hits the corners 0/1 degenerately).
-- **Default concentrates in debt:** mass-weighted `θ̄` is `0.131` on the debt slice
+- **Default concentrates in debt:** mass-weighted `θ̄` is `0.128` on the debt slice
   vs `0.000` on the asset slice.

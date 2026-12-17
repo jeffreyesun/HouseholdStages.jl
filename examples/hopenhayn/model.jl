@@ -2,7 +2,7 @@
 # Hopenhayn (1992) — firm entry & exit, the exit composite + Entry #
 ################################################################
 #
-# Household↔firm dictionary used here (§6 of EXAMPLES.md):
+# Household↔firm dictionary used here (firm readings in STAGES.md):
 #   wealth/income shock ↔ productivity shock `z`      (MarkovStage)
 #   death               ↔ firm exit                   (EndogenousExit)
 #   bequest/value-of-death ↔ scrap / liquidation value (the REQUIRED `bequest` field)
@@ -22,7 +22,7 @@
 #   `Discount`  — TimeDiscountingStage scales it by β = 1/(1+r).
 #   `Exit`      — EndogenousExit takes max(continuation, scrap): a firm exits (taking
 #                 the scrap value) when its discounted continuation falls below scrap.
-#                 This IS optimal stopping — the §5(i) keep-vs-stop ArgmaxStage that the
+#                 This IS optimal stopping — the keep-vs-stop ArgmaxStage that the
 #                 exit composite wraps over a transient `:exiting` axis.
 #   `Profit`    — UtilityStage adds the per-period operating profit π(z) (the static
 #                 labour choice is closed-form-substituted, so no labour axis is needed).
@@ -126,10 +126,11 @@ end
 
 """
 Build the Hopenhayn firm block
-`Entry ∘ Profit ∘ Exit ∘ Discount ∘ Shock` with the firm mass, exit rate, mean
-productivity, and mean (closed-form) employment attached as moments. The layout
-carries the transient `:exiting` axis at size 1 that the exit composite grows to 2
-and collapses back. Five existing stages, no bespoke firm stage.
+`Entry ∘ Profit ∘ Exit ∘ Discount ∘ Shock` with the firm mass, mean productivity and mean
+(closed-form) employment attached as moments, the stationary `z`-marginal at the shock's end,
+and the exit choice's keep/exit destinations tabulated as the `exit_choice` policy. The layout
+carries the transient `:exiting` axis at size 1 that the exit composite grows to 2 and collapses
+back. Five existing stages, no bespoke firm stage.
 """
 function hopenhayn_firm(p = hopenhayn_params)
     log_z, P_z = rouwenhorst(p.ρ_z, p.σ_z, p.N_z)
@@ -141,17 +142,19 @@ function hopenhayn_firm(p = hopenhayn_params)
         :exiting => Discrete([0]),                  # transient axis the exit composite grows to 2
     )
 
-    shock  = MarkovStage(layout; axis = :z, transition_matrix = P_z)
+    shock  = MarkovStage(layout; axis = :z, transition_matrix = P_z')
     profit = UtilityStage(layout; utility = (; z) -> operating_profit(z, p))
     disc   = TimeDiscountingStage(layout; β = 1 / (1 + p.r))
     exit   = EndogenousExit(layout; bequest = p.scrap)                 # max(continuation, scrap)
+    exit   = with_moments(exit; exit_choice = policy((; exiting_next) -> exiting_next),
+                         deciding_mass = at_start(1.0; by = :z))           # incumbents and entrants facing the choice
     entry  = EntryStage(layout; entry = reshape(p.M .* ν, p.N_z, 1))   # Λ += M·ν, shaped (z, exiting=1)
 
     firm = entry ∘ profit ∘ exit ∘ disc ∘ shock
-    return define_moments!(firm;
-        mass     = at_end(integrand = 1.0,  reduce = sum),
-        mean_z   = at_end(integrand = :z,   reduce = sum),
-        mean_emp = at_end(integrand = (; z) -> (p.θ * z / p.w)^(1 / (1 - p.θ)), reduce = sum),
+    return moments_at_end(firm;
+        mass     = 1.0,
+        mean_z   = :z,
+        mean_emp = (; z) -> (p.θ * z / p.w)^(1 / (1 - p.θ)),
     )
 end
 

@@ -105,9 +105,9 @@ function sectoral_household(p = params)
         :sector => Discrete(p.sectors),
     )
 
-    shock  = MarkovStage(layout; axis = :prod, transition_matrix = p.P_prod)
+    shock  = MarkovStage(layout; axis = :prod, transition_matrix = p.P_prod')
     switch = SectorSwitchingStage(layout;                          # defaults: (; axis = :sector)
-        switching_cost = switching_cost_matrix(p),
+        switching_cost = switching_cost_matrix(p)',
         ε             = p.ε_logit,
     )
     earnings = WealthChangeStage(layout;                           # defaults: (; axis = :wealth)
@@ -118,8 +118,8 @@ function sectoral_household(p = params)
     )
     savings = ConsumptionSavingsStage(layout;
         β               = p.β,
-        utility         = (cell, c) -> u_crra(c, Val(p.σ)),
-        # defaults: (; axis = :wealth, skip_monotonicity_check = false, utility_axes = nothing)
+        utility         = (; c) -> u_crra(c, Val(p.σ)),
+        # defaults: (; axis = :wealth, skip_monotonicity_check = false)
     )
 
     hh = shock ∘ switch ∘ earnings ∘ savings
@@ -127,14 +127,14 @@ function sectoral_household(p = params)
     # Per-sector population and wealth shares, plus aggregate wealth.
     sector_pop(s)    = (; sector)         -> sector == s ? 1.0    : 0.0
     sector_wealth(s) = (; sector, wealth) -> sector == s ? wealth : 0.0
-    return define_moments!(hh;
-        K_supplied = at_end(integrand = :wealth, reduce = sum),
-        pop_ag     = at_end(integrand = sector_pop(:ag),     reduce = sum),
-        pop_mfg    = at_end(integrand = sector_pop(:mfg),    reduce = sum),
-        pop_svc    = at_end(integrand = sector_pop(:svc),    reduce = sum),
-        K_ag       = at_end(integrand = sector_wealth(:ag),  reduce = sum),
-        K_mfg      = at_end(integrand = sector_wealth(:mfg), reduce = sum),
-        K_svc      = at_end(integrand = sector_wealth(:svc), reduce = sum),
+    return moments_at_end(hh;
+        K_supplied = :wealth,
+        pop_ag     = sector_pop(:ag),
+        pop_mfg    = sector_pop(:mfg),
+        pop_svc    = sector_pop(:svc),
+        K_ag       = sector_wealth(:ag),
+        K_mfg      = sector_wealth(:mfg),
+        K_svc      = sector_wealth(:svc),
     )
 end
 

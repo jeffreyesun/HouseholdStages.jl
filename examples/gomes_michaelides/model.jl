@@ -116,18 +116,24 @@ function gm_block(σ::Float64, p = gm_params)
         :ptype  => Discrete([1.0]),          # size-1 singleton; product grows it 1 → n
     )
 
-    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y)
+    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y')
     receipt = WealthChangeStage(layout;                                       # cash-on-hand x = a + w·y
         wealth_post = (; wealth, income, env) -> wealth + env.w * income)
     savings = ConsumptionSavingsStage(layout;
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(σ)))                        # σ captured: same closure TYPE per type
+        utility = (; c) -> u_crra(c, Val(σ)))                        # σ captured: same closure TYPE per type
     # Gaussian excess-return moments matched to the two-point lottery's excess returns.
     μx = sum(p.p_risky .* (p.R_risky .- p.R_f))
     σx = sqrt(sum(p.p_risky .* (p.R_risky .- p.R_f) .^ 2) - μx^2)
-    portfolio = GaussianLoadingStage(layout;
+    portfolio = with_moments(GaussianLoadingStage(layout;
         anchor = p.R_f, increment_mean = μx, increment_sd = σx,
-        cost = (θ; env) -> θ > 0 ? env.F : 0.0)                               # fixed participation cost (extensive margin)
+        cost = (θ; env) -> θ > 0 ? env.F : 0.0);                              # fixed participation cost (extensive margin)
+        share          = policy((; cell) -> cell.θstar),
+        type_mass      = at_start(1.0; by = :ptype),
+        part           = at_start((; cell) -> cell.θstar > 0 ? 1.0 : 0.0; by = :ptype),
+        part_theta     = at_start((; cell) -> (cell.θstar > 0 ? 1.0 : 0.0) * cell.θstar; by = :ptype),
+        mass_by_wealth = at_start(1.0; by = :wealth),
+        part_by_wealth = at_start((; cell) -> cell.θstar > 0 ? 1.0 : 0.0; by = :wealth))
 
     return shock ∘ receipt ∘ savings ∘ portfolio
 end
@@ -135,14 +141,14 @@ end
 """
 The Gomes–Michaelides household block: the direct sum
 `product(gm_block(σ_1), …, gm_block(σ_n); axis = :ptype)` of the per-type Merton
-blocks, with the aggregate `mean_wealth = ∫ wealth dΛ` moment attached. The
-per-type risky-share policy `θ*(x)` and participation rate are read example-side
-from the `:ptype`-indexed slices (see `steady_state.jl`).
+blocks, with the aggregate `mean_wealth = ∫ wealth dΛ` moment attached, and each
+factor carrying its own participation moments and `share` policy.
 """
 function gm_household(p = gm_params)
     blocks = [gm_block(σ, p) for σ in p.σ_grid]
-    hh = product(blocks...; axis = :ptype)
-    return define_moments!(hh; mean_wealth = at_end(integrand = :wealth, reduce = sum))
+    # The product fans the moment into every factor and sums their values at the read, so
+    # `mean_wealth` is the aggregate over the whole population.
+    return moments_at_end(product(blocks...; axis = :ptype); mean_wealth = :wealth)
 end
 
 

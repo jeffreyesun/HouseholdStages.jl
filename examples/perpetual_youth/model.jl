@@ -107,7 +107,7 @@ function perpetual_youth_household(p = perpetual_youth_params)
     g = zeros(p.N_w, n_y, 1)
     g[1, :, 1] .= p.δ .* π
 
-    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y)
+    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y')
     receipt = WealthChangeStage(layout;
         axis        = :wealth,
         wealth_post = (; wealth, income, env) ->
@@ -115,15 +115,15 @@ function perpetual_youth_household(p = perpetual_youth_params)
     )
     savings = ConsumptionSavingsStage(layout;
         β               = p.β,
-        utility         = (cell, c) -> u_crra(c, Val(p.σ)),
+        utility         = (; c) -> u_crra(c, Val(p.σ)),
         axis            = :wealth,
     )
     exit  = ExogenousExit(layout; survival = 1 - p.δ, bequest = p.bequest)
     entry = EntryStage(layout; entry = g)
 
     hh = shock ∘ receipt ∘ savings ∘ exit ∘ entry
-    return define_moments!(hh;
-        A_total = at_end(integrand = :wealth, reduce = sum),     # ∫ wealth dΛ
-        pop     = at_end(integrand = 1.0,     reduce = sum),     # ∫ dΛ (population mass)
+    return moments_at_end(hh;
+        A_total = :wealth,     # ∫ wealth dΛ
+        pop     = 1.0,     # ∫ dΛ (population mass)
     )
 end

@@ -76,20 +76,20 @@ function persistent_transitory_household(p = persistent_transitory_params)
         :transitory => Discrete(p.ν_grid),
     )
 
-    shock_z = MarkovStage(layout; axis = :persistent, transition_matrix = p.P_z)
-    shock_ν = MarkovStage(layout; axis = :transitory, transition_matrix = P_ν)
+    shock_z = MarkovStage(layout; axis = :persistent, transition_matrix = p.P_z')
+    shock_ν = MarkovStage(layout; axis = :transitory, transition_matrix = P_ν')
     receipt = IncomeStage(layout;
         wealth_post = (; wealth, persistent, transitory, env) ->
             (1 + env.r) * wealth + env.w * persistent * transitory,
     )
     savings = ConsumptionSavingsStage(layout;
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)),
+        utility = (; c) -> u_crra(c, Val(p.σ)),
     )
 
     hh = shock_z ∘ shock_ν ∘ receipt ∘ savings
-    return define_moments!(hh;
-        A_mean = at_end(integrand = :wealth, reduce = sum),
+    return moments_at_end(hh;
+        A_mean = :wealth,
     )
 end
 

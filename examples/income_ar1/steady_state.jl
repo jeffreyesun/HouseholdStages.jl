@@ -24,7 +24,7 @@ function income_ar1_steady_state(p = income_ar1_params; method = :rouwenhorst, v
     hh  = income_ar1_household(p; method)
     env = income_ar1_env(p)
     res = solve_steady_state_given_env!(hh, env)
-    m   = compute_moments(hh, res.Λ, env)
+    m   = res.moments
 
     y_grid, T = method === :tauchen ? tauchen(p.ρ, p.σ_ε, p.N_y) :
                                       rouwenhorst(p.ρ, p.σ_ε, p.N_y)

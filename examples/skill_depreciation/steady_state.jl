@@ -14,8 +14,8 @@ using Printf
 """
 Solve the skill-depreciation household at the exogenous env and report the employment
 rate, mean wealth, and employment-conditional mean skill (employed vs unemployed — the
-latter should be LOWER, the decay mechanism). The seated job-finding policy `p*` is
-read from the `Matching` `MixingStage` leaf (search is a choice only for the
+latter should be LOWER, the decay mechanism). The job-finding policy `p*` is declared
+as `pfind` on the `Matching` `MixingStage` leaf (search is a choice only for the
 unemployed; the employed cells are degenerate at `p* = 0`).
 """
 function skill_dep_steady_state(p = skill_dep_params; env = skill_dep_env(p), verbosity = 1)
@@ -26,11 +26,11 @@ function skill_dep_steady_state(p = skill_dep_params; env = skill_dep_env(p), ve
     mean_skill_emp   = m.employment   > 0 ? m.skill_emp_sum   / m.employment   : NaN
     mean_skill_unemp = m.unemployment > 0 ? m.skill_unemp_sum / m.unemployment : NaN
 
-    # Seated job-finding policy p*(wealth, skill) on the UNEMPLOYED slice, from the
-    # Matching MixingStage leaf (stage 2; the employed cells are degenerate p* = 0).
+    # Declared job-finding policy p*(wealth, skill) on the UNEMPLOYED slice, from the
+    # Matching MixingStage leaf (the employed cells are degenerate p* = 0).
     # The implied search effort inverts the matching technology p = 1 − exp(−A·e·θ):
     # e(p) = −log(1−p)/(A·θ) — the effort a worker would have to expend to buy p*.
-    pstar         = HouseholdStages.policy(hh.buffer.stages[2])[:, :, 1]
+    pstar         = res.policies.pfind[:, :, 1]
     mean_pfind_u  = sum(pstar) / length(pstar)
     mean_effort_u = sum(-log1p.(-pstar) ./ (p.A_match * env.θ)) / length(pstar)
 

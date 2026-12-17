@@ -6,7 +6,7 @@
 # people of different GROUPS sort across occupations under Gumbel preference
 # shocks, but face group-specific DISCRIMINATORY WEDGES `τ` that tax entry
 # into some occupations. Removing the wedges reallocates talent and raises
-# output — the misallocation channel. The household block is the catalog's
+# output — the misallocation channel. The household block is an
 # exact `∘`-composition, in time order:
 #
 #     OccChoice ∘ Flow ∘ Discount
@@ -15,8 +15,8 @@
 #   OccChoice — `LogitChoiceStage` on the :occupation axis. The cost is a
 #               dep-closure over :group: entering occupation `j` costs the
 #               group's wedge `τ[group, j]` (the discriminatory friction).
-#               Group-varying via the closure is exactly the `FromEnv`-style
-#               heterogeneity the catalog flags. The wage payoff is NOT a
+#               Group-varying via the closure is exactly `FromEnv`-style
+#               heterogeneity. The wage payoff is NOT a
 #               kwarg — it is the destination value below.
 #   Flow      — `UtilityStage`: the occupation flow payoff `wage[occupation]`
 #               (occupation productivity), read from `env`.
@@ -80,8 +80,10 @@ end
 """
 Build the moment-attached HHJK occupational-choice household block
 `OccChoice ∘ Flow ∘ Discount` over (group, occupation). Group is a fixed type;
-occupation is the logit choice with group-specific wedges. Moments: the
-skilled-occupation share within each group (the misallocation diagnostic).
+occupation is the logit choice with group-specific wedges. Moments: the mass
+of each group in the skilled and home occupations, and each group's mass;
+their ratio is the occupation share within the group (the misallocation
+diagnostic).
 """
 function hhjk_household(p = params)
     layout = GriddedLayout(
@@ -91,7 +93,7 @@ function hhjk_household(p = params)
 
     occchoice = LogitChoiceStage(layout;
         axis        = :occupation,
-        cost_matrix = (; group) -> wedge_cost(group, p),
+        cost_matrix = (; group) -> wedge_cost(group, p)',
         ε           = p.ε)
     flow = UtilityStage(layout;
         utility = (; occupation, env) -> env.wage[findfirst(==(occupation), p.occupations)])
@@ -100,11 +102,13 @@ function hhjk_household(p = params)
     hh = occchoice ∘ flow ∘ discount
 
     in_occ(g, o) = (; group, occupation) -> (group == g && occupation == o) ? 1.0 : 0.0
-    return define_moments!(hh;
-        skilled_adv = at_end(integrand = in_occ(:advantaged, :skilled),    reduce = sum),
-        skilled_dis = at_end(integrand = in_occ(:disadvantaged, :skilled), reduce = sum),
-        home_adv    = at_end(integrand = in_occ(:advantaged, :home),       reduce = sum),
-        home_dis    = at_end(integrand = in_occ(:disadvantaged, :home),    reduce = sum),
+    return moments_at_end(hh;
+        skilled_adv = in_occ(:advantaged, :skilled),
+        skilled_dis = in_occ(:disadvantaged, :skilled),
+        home_adv    = in_occ(:advantaged, :home),
+        home_dis    = in_occ(:disadvantaged, :home),
+        mass_adv    = (; group) -> group == :advantaged ? 1.0 : 0.0,
+        mass_dis    = (; group) -> group == :disadvantaged ? 1.0 : 0.0,
     )
 end
 

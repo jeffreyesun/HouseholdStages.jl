@@ -3,12 +3,11 @@
 ###############################################################
 
 # Partial equilibrium (the value of health `R` is exogenous), so there is no
-# market to clear. The "outer loop" is the life-cycle solve itself: a
-# finite-horizon backward induction over the `CapitalInvestmentStage(:health) ∘
-# MarkovStage(:alive | health)` household block, then a forward cohort sweep.
-# Both loops are DRIVER logic — the age-specific health-production efficiency is
-# threaded through `env` here, never inside a household stage. The inner per-age V
-# backward and Λ push come from the library's stage verbs (`backward!` / `forward!`).
+# market to clear. The "outer loop" is the life-cycle solve itself: the exported
+# transition solver drives the `(ArgmaxStage(:health) ∘ TimeDiscountingStage) ∘
+# MarkovStage(:alive | health)` block backward over the age-indexed env path, then
+# carries a forward cohort measure through it. The age-specific health-production
+# efficiency is threaded through `env` here, never inside a household stage.
 # See `model.jl` for the two-stage block.
 #
 # Backward: from a zero terminal continuation, sweep ages N_age … 1, seating each
@@ -43,32 +42,22 @@ function health_life_cycle(p = health_params; verbosity = 1)
 
     env_at(t) = (; R = p.R, a = efficiency_at_age(t, p))
 
-    # Backward induction: store each age's continuation V (V_by_age[t] is the value
-    # at the START of age t). Terminal continuation past the last age is 0.
-    V_by_age = Vector{Array{Float64}}(undef, p.N_age)
-    V_next   = zeros(p.N_h, 2)
-    for t in p.N_age:-1:1
-        V_next       = copy(backward!(hh, V_next, env_at(t)))
-        V_by_age[t]  = V_next
-    end
-
-    # Forward cohort sweep: a unit point mass born ALIVE at the grid point nearest
-    # h0, pushed through each age's seated policy + survival draw. Re-seating the
-    # age-t kernel via a cheap re-backward at env_at(t) guarantees the right policy.
+    # Finite-horizon transition: the exported solver's backward induction seats each
+    # age's policy from the zero terminal continuation, then its forward sweep carries
+    # the cohort measure; age-t moments pair with the cohort entering age t.
     i0 = argmin(abs.(h_grid .- p.h0))
-    Λ  = zeros(p.N_h, 2); Λ[i0, 1] = 1.0                    # newborn: alive (col 1), health ≈ h0
-    Λ_panel = zeros(p.N_h, 2, p.N_age)
-    for t in 1:p.N_age
-        Λ_panel[:, :, t] = Λ                                # age-t marginal (start of age t)
-        backward!(hh, t < p.N_age ? V_by_age[t + 1] : zeros(p.N_h, 2), env_at(t))
-        Λ = copy(forward!(hh, Λ))                           # invest h↦h'(h), then survive
-    end
+    Λ_0 = zeros(p.N_h, 2); Λ_0[i0, 1] = 1.0                 # newborn: alive (col 1), health ≈ h0
+    path = solve_transition_given_env_path!(hh, [env_at(t) for t in 1:p.N_age];
+                                            Λ_0 = Λ_0, V_T = zeros(p.N_h, 2))
 
-    alive_mass         = vec(sum(Λ_panel[:, 1, :]; dims = 1))                # mass alive by age
-    survival_by_age    = alive_mass                                          # cohort starts at mass 1
-    health_mass_alive  = vec(sum(h_grid .* Λ_panel[:, 1, :]; dims = 1))      # ∫ h dΛ over alive
-    mean_health_by_age = health_mass_alive ./ max.(alive_mass, eps())       # per-capita among living
-    life_expectancy    = sum(alive_mass)                                     # Σ_t survival = expected lifespan
+    V_by_age = path.V_path[1:p.N_age]                       # value at the start of each age
+    Λ_panel  = cat(path.Λ_path[1:p.N_age]...; dims = 3)     # age-t marginal (start of age t)
+
+    alive_mass         = [moment.alive_mass for moment in path.moments_path]   # mass alive by age
+    survival_by_age    = alive_mass                                            # cohort starts at mass 1
+    health_mass_alive  = [moment.health_mass for moment in path.moments_path]  # ∫ h dΛ over alive
+    mean_health_by_age = health_mass_alive ./ max.(alive_mass, eps())          # per-capita among living
+    life_expectancy    = sum(alive_mass)                                       # Σ_t survival = expected lifespan
 
     if verbosity > 0
         total_mass = vec(sum(Λ_panel; dims = (1, 2)))

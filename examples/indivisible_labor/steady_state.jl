@@ -26,31 +26,24 @@ function indivisible_labor_steady_state(p = indivisible_labor_params; verbosity 
 
     res = solve_steady_state_given_env!(hh, env)
     (; V, Λ, history) = res
-    m    = compute_moments(hh, Λ, env)
-    mass = sum(Λ)
+    m    = res.moments
+    mass = m.mass
 
     participation = m.participation_agg / mass
     mean_hours    = p.nbar * participation
     mean_wealth   = m.mean_wealth_agg / mass
 
-    # Participation rate by productivity state ε: marginalize Λ over wealth and the
-    # participation indicator, weighting by the indicator. (Λ axes: wealth, income, participation.)
-    pcoord = p.part_grid                                   # participation values aligned to axis 3
-    part_by_eps = map(enumerate(p.y_grid)) do (j, ε)
-        slab = @view Λ[:, j, :]
-        work_mass  = sum(pcoord[k] * slab[i, k] for i in axes(slab, 1), k in axes(slab, 2))
-        total_mass = sum(slab)
-        (ε, total_mass > 0 ? work_mass / total_mass : 0.0)
-    end
+    # Participation rate by productivity state ε: the work mass and the total mass kept by
+    # income on the block's end layout.
+    part_by_eps = map((ε, w, m) -> (ε, m > 0 ? w / m : 0.0), p.y_grid, m.work_by_eps, m.mass_by_eps)
 
     # Participation rate by wealth tercile: the reservation-wealth (income) effect —
     # with CRRA the consumption value of labor income falls as wealth rises, so the
     # extensive margin should slope DOWN in wealth. Terciles of the wealth marginal.
-    wmarg   = vec(sum(Λ, dims = (2, 3)))                  # mass by wealth grid point
+    wmarg   = m.mass_by_wealth                           # mass by wealth grid point
     cumw    = cumsum(wmarg) ./ mass
     edges   = (findfirst(≥(1/3), cumw), findfirst(≥(2/3), cumw))
-    work_by_wcell = [sum(pcoord[k] * Λ[i, j, k] for j in axes(Λ, 2), k in axes(Λ, 3))
-                     for i in axes(Λ, 1)]
+    work_by_wcell = m.work_by_wealth
     function tercile_rate(lo, hi)
         wm = sum(@view wmarg[lo:hi]); wm > 0 ? sum(@view work_by_wcell[lo:hi]) / wm : 0.0
     end

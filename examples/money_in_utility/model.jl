@@ -9,21 +9,20 @@
 # The within-period BLOCK is the canonical Aiyagari spine — three EXISTING
 # exported stages, no bespoke stage:
 #
-#     IncomeShock ∘ IncomeReceipt ∘ ConsumptionSavingsStage
+#     IncomeShock ∘ IncomeReceipt ∘ (ContinuousArgmaxStage ∘ TimeDiscountingStage)
 #
-# (`MarkovStage(:income) ∘ IncomeStage ∘ ConsumptionSavingsStage`.) The
-# ONLY thing that makes this Sidrauski rather than Aiyagari is the utility
-# closure handed to `ConsumptionSavingsStage`:
+# (`MarkovStage(:income) ∘ IncomeStage ∘` the consumption-savings choice as a pairwise
+# reward.) The ONLY thing that makes this Sidrauski rather than Aiyagari is the
+# savings payoff:
 #
 #     u(c) + χ · u_m( m'/P )
 #
 # where `m'` is the next-period money holding the household chooses. On the
-# `:wealth` (= money) axis, the saving choice is `m' = cell.wealth − c`
-# (start-of-period money minus consumption), so real balances are
-# `(cell.wealth − c) / env.P`. That single additive term — read straight off
-# the savings closure's `cell` and `c` — is the whole MIU modification. No
-# extra `utility_axes` are needed: the money holding lives on the savings
-# axis itself.
+# `:wealth` (= money) axis, the saving choice is `m' = after` (the chosen destination
+# on the money grid), so real balances are `after / env.P`. That single additive term
+# — read off the pairwise reward's `after` — is the whole MIU modification. The
+# consumption-savings payoff is expanded to a pairwise reward precisely so that term
+# can name the chosen holding; `c = before − after`, masked when `c ≤ 0`.
 #
 # Partial equilibrium: the real return `r`, the wage `w`, and the price
 # level `P` are all fixed and exogenous (`steady_state.jl` does a single
@@ -63,9 +62,9 @@ const miu_params = MIUParams()
 
 """
 Build the moment-attached money-in-utility household block
-`IncomeShock ∘ IncomeReceipt ∘ ConsumptionSavingsStage`. Money is the
-`:wealth` axis; the savings closure's `cell.wealth − c` is the chosen
-next-period money `m'`, so the additive felicity term `χ·u_crra(m'/P, σ_m)`
+`IncomeShock ∘ IncomeReceipt ∘ (ContinuousArgmaxStage ∘ TimeDiscountingStage)`. Money is the
+`:wealth` axis; the pairwise reward's `after` is the chosen next-period money `m'`,
+so the additive felicity term `χ·u_crra(m'/P, σ_m)`
 turns the Aiyagari spine into Sidrauski. Attaches the aggregate real-balance
 moment `M_supplied = ∫ m dΛ`.
 """
@@ -75,19 +74,22 @@ function miu_household(p = miu_params)
         :income => Discrete(p.y_grid),
     )
 
-    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y)
+    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y')
     receipt = IncomeStage(layout)            # (1+r)·m + w·y  — money is the asset
-    savings = ConsumptionSavingsStage(layout;
-        β       = p.β,
-        # MIU felicity: consumption utility + utility of real balances m'/P,
-        # where m' = cell.wealth − c is the chosen next-period money holding.
-        utility = (cell, c; env) ->
-            u_crra(c, Val(p.σ)) + p.χ * u_crra((cell.wealth - c) / env.P, Val(p.σ_m)),
-    )
+    # MIU felicity: consumption utility + utility of real balances m'/P, where
+    # m' = after is the chosen next-period money holding. The pairwise reward is
+    # the consumption-savings payoff expanded: `c = before − after`, masked when c ≤ 0.
+    savings = ContinuousArgmaxStage(layout; axis = :wealth,
+        reward = (; before, after, env) -> begin
+            c = before - after
+            c > 0 || return typemin(Float64)
+            u_crra(c, Val(p.σ)) + p.χ * u_crra(after / env.P, Val(p.σ_m))
+        end) ∘
+        TimeDiscountingStage(layout; β = p.β)
 
     hh = shock ∘ receipt ∘ savings
-    return define_moments!(hh;
-        M_supplied = at_end(integrand = :wealth, reduce = sum),
+    return moments_at_end(hh;
+        M_supplied = :wealth,
     )
 end
 

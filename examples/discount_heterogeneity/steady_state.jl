@@ -5,10 +5,10 @@
 # A SINGLE fixed-price solve on the β-product household: `r` and `w` are
 # exogenous, so there is no outer tatonnement. The product is block-diagonal
 # across β-types, so the STANDARD `solve_steady_state_given_env!` runs
-# directly on the moment-attached ChainStage — VFI to a fixed point and Λ to
+# directly on the moment-attached ProductStage — VFI to a fixed point and Λ to
 # stationarity on the fused `(N_w, n_ε, n_β)` tensor, each β-slice
 # converging independently (no cross-slice threading, unlike life-cycle).
-# The only example-side work is the per-β wealth decomposition from `Λ`.
+# The per-β wealth decomposition is read from the block's moments.
 
 include("model.jl")
 
@@ -28,18 +28,14 @@ function discount_het_steady_state(p = discount_het_params; verbosity = 1)
 
     res = solve_steady_state_given_env!(hh, env)
     (; V, Λ, history) = res
-
-    # Per-β wealth decomposition from the stationary Λ #
-    #-------------------------------------------------#
-    out_layout = end_layout(hh)
-    cells = cell_array(out_layout)
     nβ = length(p.β_grid)
 
-    β_mass        = [sum(Λ[:, :, k])                                          for k in 1:nβ]
-    β_wealth_sum  = [sum(getproperty.(cells[:, :, k], :wealth) .* Λ[:, :, k]) for k in 1:nβ]
-    β_mean_wealth = β_wealth_sum ./ β_mass
+    # Per-β wealth decomposition from the block's moments #
+    #----------------------------------------------------#
+    β_mass        = res.moments.beta_mass
+    β_mean_wealth = res.moments.beta_wealth ./ β_mass
 
-    A_mean = compute_moments(hh, Λ, env).A_mean
+    A_mean = res.moments.A_mean
 
     if verbosity > 0
         @printf "Discount-heterogeneity steady state (σ = %.1f, r = %.3f, w = %.2f)\n" p.σ p.r p.w

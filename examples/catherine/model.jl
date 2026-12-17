@@ -8,26 +8,26 @@
 # bear the brunt of this cyclical risk — so their precautionary saving and
 # their financial portfolio respond to the aggregate state.
 #
-# The household block is the **CGM life-cycle portfolio chain** (see
+# The household block is the **CGM one-period portfolio chain** (see
 # `examples/cocco_gomes_maenhout`) with ONE change: the income `MarkovStage`
 # transition is an ENV-CLOSURE `(; env) -> T(env.z)` whose conditional
 # variance rises in recessions (the Storesletten-Telmer-Yaron / countercyclical
-# Tauchen of `examples/countercyclical_risk`). The chain is otherwise the same
-# four existing stages:
+# Tauchen of `examples/countercyclical_risk`). The chain is four existing
+# stages,
 #
-#     replicate_age(
-#         MarkovStage(:income; transition_matrix = (; env) -> T(env.z))
-#             ∘ Receipt ∘ ConsumptionSavings ∘ Portfolio,
-#         N; axis = :age)
+#     MarkovStage(:income; transition_matrix = (; env) -> T(env.z))
+#         ∘ Receipt ∘ ConsumptionSavings ∘ Portfolio,
 #
 # **No bespoke household stage** — this is the CGM chain with the
-# countercyclical_risk env-closure swapped onto its income shock.
+# countercyclical_risk env-closure swapped onto its income shock. The
+# finite-horizon life cycle is the same block run along the per-age env path
+# by `solve_transition_given_env_path!` (`steady_state.jl`).
 #
-# In a life-cycle solve the aggregate state `z` is fixed over the cohort's
-# life, so we solve TWICE on the same object — once with every age facing the
-# boom transition, once with every age facing the recession transition — and
-# compare the θ*(age) profiles and mean wealth. The recession's wider income
-# innovations raise precautionary saving and reshape the risky-share profile.
+# The aggregate state `z` is fixed over the cohort's life, so the driver solves
+# TWICE on the same object — once with every age facing the boom transition,
+# once with every age facing the recession transition — and compares the
+# θ*(age) profiles and mean wealth. The recession's wider income innovations
+# raise precautionary saving and reshape the risky-share profile.
 
 using HouseholdStages
 
@@ -157,34 +157,35 @@ end
 #--------------------------#
 
 """
-The Catherine household block: the CGM life-cycle portfolio chain with the
+The Catherine household block: the CGM one-period portfolio chain with the
 income `MarkovStage` transition handed the countercyclical env-closure
-`(; env) -> catherine_T(env.z)`. `replicate_age` stacks `N` age copies along
-the `:age` axis. Returns the moment-attached `ProductStage`; the finite-horizon
-backward+forward sweep lives in `steady_state.jl`.
+`(; env) -> catherine_T(env.z)`. It emits the mean wealth entering the period,
+the mean consumption on the savings leaf, and the cohort-weighted risky share at
+the portfolio leaf (`risky_share_mass` over `cohort_mass`). The finite-horizon
+backward+forward over ages is the exported path solver's (`steady_state.jl`).
 """
 function catherine_household(p = catherine_params)
     layout = GriddedLayout(
         :wealth => GriddedContinuous(p.w_min, p.w_max, p.N_w; spacing = :log),
         :income => Discrete(p.y_grid),
-        :age => Discrete([1]),
     )
 
     shock   = MarkovStage(layout; axis = :income,
-        transition_matrix = (; env) -> catherine_T(env.z, p))                 # countercyclical env-closure
+        transition_matrix = (; env) -> catherine_T(env.z, p)')                 # countercyclical env-closure
     receipt = WealthChangeStage(layout;                                       # cash-on-hand x = b + y(age)·ε
         wealth_post = (; wealth, income, env) -> wealth + env.y * income)
-    savings = ConsumptionSavingsStage(layout;
-        β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)),
-    )
+    savings = with_moments(ConsumptionSavingsStage(layout;
+            β       = p.β,
+            utility = (; c) -> u_crra(c, Val(p.σ)));
+        mean_consumption = at_start(consumption()))
     # Gaussian excess-return moments matched to the two-point lottery's excess returns.
     μx = sum(p.p_risky .* (p.R_risky .- p.R_f))                               # 0.05
     σx = sqrt(sum(p.p_risky .* (p.R_risky .- p.R_f) .^ 2) - μx^2)             # 0.21
-    portfolio = GaussianLoadingStage(layout;                                     # defaults: (; axis = :wealth, loading_bounds = (0.0, 1.0))
-        anchor = p.R_f, increment_mean = μx, increment_sd = σx)
+    portfolio = with_moments(GaussianLoadingStage(layout;                        # defaults: (; axis = :wealth, loading_bounds = (0.0, 1.0))
+            anchor = p.R_f, increment_mean = μx, increment_sd = σx);
+        risky_share_mass = at_start((; cell) -> cell.θstar),
+        cohort_mass      = at_start((; ) -> 1.0))
 
-    age_chain = shock ∘ receipt ∘ savings ∘ portfolio
-    hh = replicate_age(age_chain, p.N; axis = :age)
-    return define_moments!(hh; mean_wealth = at_end(integrand = :wealth, reduce = sum))
+    return with_moments(shock ∘ receipt ∘ savings ∘ portfolio;
+                        mean_wealth = at_start(:wealth))
 end

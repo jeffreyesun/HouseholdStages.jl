@@ -22,7 +22,7 @@ Separation ∘ Matching ∘ SkillShock ∘ Receipt ∘ ConsumptionSavings
 The first two legs ship as **one library call**: `SearchMatchingStage` (derived
 sugar) expands to exactly `MarkovStage(separation) ∘ MixingStage(job-search lottery)`;
 chains flatten, so the chain leaves are unchanged, and the probability-space
-cost/policy recipe is single-homed in the package
+entropy cost is single-homed in the package
 (`src/stages/derived/search_matching.jl`).
 
 | Stage | Library stage | Role |

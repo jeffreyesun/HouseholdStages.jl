@@ -26,7 +26,8 @@
 #      a. Build `env_path` from the current `K_t` / `A_t`.
 #      b. Call `solve_transition_given_env_path!` with terminal
 #         `V_T = V_ss^post` and initial `Λ_0 = Λ_ss^pre`; read
-#         `K^supplied_t` off `tr.moments_path`.
+#         `K^supplied_t`, the wealth entering period t, off
+#         `tr.moments_path`. `K_1` is predetermined by `Λ_0`.
 #      c. Damped update `K_t ← (1-d) K_t + d K^supplied_t`.
 #   5. Stop when `‖K^supplied - K‖_∞ < tol`.
 #
@@ -68,7 +69,7 @@ function mit_steady_state(p = mit_shock_params;
                                           V_init = V, Λ_init = Λ)
         (; V, Λ, history) = res; (; vfi_iters, lambda_iters) = history
 
-        K_supplied = compute_moments(hh, Λ, env).K_supplied
+        K_supplied = res.moments.K_supplied
         K_err = abs(K_supplied - K) / K
         push!(residual_history, K_err)
         iterations += 1
@@ -144,15 +145,16 @@ function mit_shock_transition(;
                     for t in 1:T]
 
         # 5b. One library call — backward sweep (terminal V_T = V_ss_post)
-        # followed by forward sweep (initial Λ_0 = Λ_ss_pre) with per-period
-        # buffers, so each forward sees the period-correct kernel by
-        # construction.
+        # followed by forward sweep (initial Λ_0 = Λ_ss_pre), each period's
+        # backward step re-solved before its forward step, so each forward
+        # sees the period-correct kernel.
         tr = solve_transition_given_env_path!(hh, env_path;
                                               Λ_0 = Λ_ss_pre, V_T = V_ss_post)
         V_path = tr.V_path
         Λ_path = tr.Λ_path
+        # The capital that prices period t is the wealth entering it.
         for t in 1:T
-            K_supplied[t] = tr.moments_path[t].K_supplied
+            K_supplied[t] = tr.moments_path[t].K_entering
         end
 
         # 5c. Residual + damped update

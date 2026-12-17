@@ -71,7 +71,7 @@ function hsv_household(p = hsv_params)
         :income => Discrete(p.y_grid),
     )
 
-    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y)
+    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y')
     receipt = IncomeStage(layout;
         wealth_post = (; wealth, income, env) ->
             (1 + env.r) * wealth + env.λ * (env.w * income)^(1 - env.τ),
@@ -79,13 +79,13 @@ function hsv_household(p = hsv_params)
     )
     savings = ConsumptionSavingsStage(layout;
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)),
+        utility = (; c) -> u_crra(c, Val(p.σ)),
         axis    = :wealth,
     )
 
     hh = shock ∘ receipt ∘ savings
-    return define_moments!(hh;
-        K_supplied = at_end(integrand = :wealth, reduce = sum),
+    return moments_at_end(hh;
+        K_supplied = :wealth,
     )
 end
 

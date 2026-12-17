@@ -203,19 +203,19 @@ function collateral_investment_household(p = collateral_investment_params)
         wealth_post = (; wealth, z, env) -> (1 + env.r) * wealth + operating_profit(wealth, z, env))
     savings = ConsumptionSavingsStage(layout;    # cash-on-hand ↦ next net worth a'
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)),
+        utility = (; c) -> u_crra(c, Val(p.σ)),
         axis    = :wealth)
-    shock   = MarkovStage(layout; axis = :z, transition_matrix = P_z)   # z drawn at period end
+    shock   = MarkovStage(layout; axis = :z, transition_matrix = P_z')   # z drawn at period end
 
     firm = produce ∘ savings ∘ shock
-    return define_moments!(firm;
-        mean_a           = at_end(integrand = :wealth, reduce = sum),
-        mean_k           = at_end(integrand = (; wealth, z, env) -> k_operated(wealth, z, env), reduce = sum),
-        mean_profit      = at_end(integrand = (; wealth, z, env) -> operating_profit(wealth, z, env), reduce = sum),
-        mean_z           = at_end(integrand = :z, reduce = sum),
-        frac_constrained = at_end(integrand = (; wealth, z, env) -> env.λ * wealth < k_unconstrained(z, env) ? 1.0 : 0.0, reduce = sum),
-        mean_log_mpk     = at_end(integrand = (; wealth, z, env) -> log(mpk(wealth, z, env)), reduce = sum),
-        mean_log_mpk_sq  = at_end(integrand = (; wealth, z, env) -> log(mpk(wealth, z, env))^2, reduce = sum))
+    return moments_at_end(firm;
+        mean_a           = :wealth,
+        mean_k           = (; wealth, z, env) -> k_operated(wealth, z, env),
+        mean_profit      = (; wealth, z, env) -> operating_profit(wealth, z, env),
+        mean_z           = :z,
+        frac_constrained = (; wealth, z, env) -> env.λ * wealth < k_unconstrained(z, env) ? 1.0 : 0.0,
+        mean_log_mpk     = (; wealth, z, env) -> log(mpk(wealth, z, env)),
+        mean_log_mpk_sq  = (; wealth, z, env) -> log(mpk(wealth, z, env))^2)
 end
 
 

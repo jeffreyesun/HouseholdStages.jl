@@ -51,8 +51,10 @@ const mit_shock_params = MITShockParams()
 
 """
 Build the Aiyagari household block
-`IncomeShock ∘ IncomeReceipt ∘ ConsumptionSavings` with the
-`K_supplied = ∫ wealth dΛ` moment attached.
+`IncomeShock ∘ IncomeReceipt ∘ ConsumptionSavings` with two wealth
+moments attached: `K_supplied`, the wealth leaving the period (next
+period's capital), and `K_entering`, the wealth entering it (the capital
+that prices this period).
 """
 function aiyagari_household(p = mit_shock_params)
     layout = GriddedLayout(
@@ -60,17 +62,17 @@ function aiyagari_household(p = mit_shock_params)
         :income => Discrete(p.y_grid),
     )
 
-    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y)
+    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y')
     receipt = IncomeStage(layout) # defaults: (; axis = :wealth)
     savings = ConsumptionSavingsStage(layout;
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)),
-    ) # defaults: (; axis = :wealth, utility_axes = nothing, skip_monotonicity_check = false)
+        utility = (; c) -> u_crra(c, Val(p.σ)),
+    ) # defaults: (; axis = :wealth, skip_monotonicity_check = false)
 
     hh = shock ∘ receipt ∘ savings
-    return define_moments!(hh;
-        K_supplied = at_end(integrand = :wealth, reduce = sum),
-    )
+    return with_moments(hh;
+        K_supplied = at_end(:wealth),
+        K_entering = at_start(:wealth))
 end
 
 

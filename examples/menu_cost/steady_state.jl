@@ -15,8 +15,8 @@ using Printf
 """
 Solve the menu-cost stationary equilibrium and report: V finiteness, mass conservation, mean price /
 profit / marginal cost, the spread of the price-marginal, and the FREQUENCY OF PRICE CHANGE — the
-fraction of the post-shock, post-erosion population whose optimal price p' ≠ p (re-derived from the
-solved V, the Nakamura–Steinsson moment).
+`Reset` stage's seated `freq_change` moment, the measure of the post-shock, post-erosion population
+whose optimal price p' ≠ p (the Nakamura–Steinsson moment).
 """
 function menu_cost_steady_state(p = menu_cost_params; verbosity = 1)
     firm = menu_cost_firm(p)
@@ -25,37 +25,13 @@ function menu_cost_steady_state(p = menu_cost_params; verbosity = 1)
     res = solve_steady_state_given_env!(firm, env)
     (; V, Λ, history) = res
 
-    log_z, P_z = rouwenhorst(p.ρ_z, p.σ_z, p.N_z)
-    z_grid = exp.(log_z)
     p_grid = price_grid(p)
-    β      = 1 / (1 + p.r)
 
-    m      = compute_moments(firm, Λ, env)
-    p_marg = vec(sum(Λ; dims = 2))
-    z_marg = vec(sum(Λ; dims = 1))
-    mean_p_by_z = vec(sum(p_grid .* Λ; dims = 1)) ./ max.(z_marg, eps())
-
-    # Re-derive the (S,s) reset policy from the solved V. The reset argmax sits just inside the discount,
-    # so for an incoming price index ip and marginal cost iz the firm picks
-    # p'* = argmax_{p'} [ −F·1{p'≠ip} + β·V(p', iz) ]. It RESETS if p'* ≠ ip.
-    reset = falses(p.N_p, p.N_z)
-    for iz in 1:p.N_z, ip in 1:p.N_p
-        best_val = -Inf; best_jp = ip
-        for jp in 1:p.N_p
-            cost = (jp == ip) ? 0.0 : -p.F
-            val  = cost + β * V[jp, iz]
-            val > best_val && (best_val = val; best_jp = jp)
-        end
-        reset[ip, iz] = (best_jp != ip)
-    end
-    # The population FACING the reset choice is post-shock, post-erosion: push the stationary Λ forward
-    # through the z-shock (Λ·P_z), then through the deterministic price down-shift, then weight the reset mask.
-    Λ_shock = Λ * P_z                                       # Λ_shock[p, z'] = Σ_z Λ[p,z]·P[z,z']
-    Λ_pre   = zeros(p.N_p, p.N_z)                           # erosion: each price slides down one index
-    for iz in 1:p.N_z, ip in 1:p.N_p
-        Λ_pre[max(ip - 1, 1), iz] += Λ_shock[ip, iz]
-    end
-    freq_change = sum(Λ_pre[reset]) / max(sum(Λ_pre), eps())
+    m           = res.moments
+    freq_change = m.freq_change
+    p_marg      = m.mass_by_price
+    z_marg      = m.mass_by_z
+    mean_p_by_z = m.p_by_z ./ max.(z_marg, eps())
 
     occupied = count(>(1e-10), p_marg)
     mean_markup = m.mean_price / max(m.mean_z, eps())

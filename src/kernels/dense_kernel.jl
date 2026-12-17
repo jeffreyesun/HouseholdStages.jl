@@ -1,27 +1,25 @@
 # Dense kernel — a MatrixField applied as a matrix multiply #
 #===========================================================#
-# `DenseKernel` owns a `MatrixField` and applies it: `forward! = K·`, `backward! = Kᵀ·`. A contiguous
-# backing takes the batched-multiply fast path; any other backing routes through `stratified_apply!`.
+# `DenseKernel` owns a `MatrixField` and applies it: `forward! = K·`, `backward! = Kᵀ·`. Each verb is
+# one op over the field's strata; a backing that reshapes to a fiber batch for free reaches the
+# batched multiply as a `run_op!` method.
 # `n_out ≠ n_in` is allowed: a row (`n_out = 1`) forgets the axis, a column (`n_in = 1`) introduces it.
 
 using LinearAlgebra: transpose, mul!
 using NNlib: batched_mul!, batched_transpose
 
-"A `MatrixField` applied as a stratified matrix multiply: `forward! = K·`, `backward! = Kᵀ·`."
 struct DenseKernel{F}
     field :: F        # a MatrixField
 end
 
-"The compact backing array of a `DenseKernel`'s owned `MatrixField`."
-Base.parent(k::DenseKernel) = k.field.array
+Base.parent(k::DenseKernel) = k.field.data
 
-"Build a `MatrixField` from `source` and wrap it as an operator."
+operative_dim(k::DenseKernel) = operative_dim(k.field)
+
+kernel_field(k::DenseKernel) = k.field
+
 dense_kernel(::Type{T}, start_layout::GriddedLayout, end_layout::GriddedLayout, axis::Symbol, source) where {T} =
     DenseKernel(matrix_field(T, start_layout, end_layout, axis, source))
-
-"Materialise a `DenseKernel`'s owned `MatrixField` from `source`."
-fill_field!(k::DenseKernel, source, dep_layout::GriddedLayout, axis::Symbol, env) =
-    (fill_field!(k.field, source, dep_layout, axis, env); k)
 
 "The src-gather perm bringing `src`'s dims into `(axis, nondep…, dep…)` order, plus the nondep count."
 function _gather_perm(adim::Integer, deps::NTuple{D, Int}, ::Val{N}) where {D, N}
@@ -30,29 +28,40 @@ function _gather_perm(adim::Integer, deps::NTuple{D, Int}, ::Val{N}) where {D, N
     return ((a, nondep..., deps...), length(nondep))
 end
 
-# The per-slice mul: `dest_slice = mat · src_slice`.
-_mul_slice!(dest, mat, src) = mul!(dest, mat, src)
+# The two verbs as ops #
+#----------------------#
 
-# Whether the backing reshapes to the `(n_out, n_in, n_dep)` batch for free.
-_fast_dense(::DenseArray) = true
-_fast_dense(::AbstractArray) = false
-
-"Dense apply: `dest = K·src`, or `Kᵀ·src` when `transpose`."
-function _dense_apply!(dest, k::DenseKernel, src, scratch, transpose::Bool)
-    A = k.field.array
-    if _fast_dense(A)
-        return _dense_contract!(dest, src, A, scratch.gather_perm,
-                                scratch.gather_in, scratch.gather_out, transpose)
-    end
-    return stratified_apply!(dest, _mul_slice!, k.field, src;
-                             mode = transpose ? :contravariant : :covariant)
+"One stratum's `dest = mat · src`; the plan it carries serves the batched method."
+struct DenseApplyOp{S}
+    scratch :: S        # `kernel_scratch`'s gather plan; the per-stratum body has no use for it
 end
 
-forward!(dest, k::DenseKernel, src; scratch)  = _dense_apply!(dest, k, src, scratch, false)
-backward!(dest, k::DenseKernel, src; scratch) = _dense_apply!(dest, k, src, scratch, true)
+granularity(::DenseApplyOp) = Val(:stratumwise)
+(::DenseApplyOp)(dest, src, mat) = mul!(dest, mat, src)
 
-"""
-Contract the compact fiber array `A` `(n_out, n_in, dep…)` — or `Aᵀ` under `transpose` — along the
+"One stratum's `dest = matᵀ · src`."
+struct DenseAdjointOp{S}
+    scratch :: S
+end
+
+granularity(::DenseAdjointOp) = Val(:stratumwise)
+(::DenseAdjointOp)(dest, src, mat) = mul!(dest, transpose(mat), src)
+
+forward!(dest, k::DenseKernel, src; scratch) =
+    run_op!(DenseApplyOp(scratch), dest, src, k.field; dims = operative_dim(k.field))
+backward!(dest, k::DenseKernel, src; scratch) =
+    run_op!(DenseAdjointOp(scratch), dest, src, k.field; dims = operative_dim(k.field))
+
+"On a backing that reshapes to the `(n_out, n_in, n_dep)` batch for free: one batched multiply, no walk over the strata."
+run_op!(op::DenseApplyOp, dest, src, field::MatrixField{<:Any, <:Any, <:DenseArray}; dims) =
+    _dense_contract!(dest, src, field.data, op.scratch.gather_perm,
+                     op.scratch.gather_in, op.scratch.gather_out, false)
+
+run_op!(op::DenseAdjointOp, dest, src, field::MatrixField{<:Any, <:Any, <:DenseArray}; dims) =
+    _dense_contract!(dest, src, field.data, op.scratch.gather_perm,
+                     op.scratch.gather_in, op.scratch.gather_out, true)
+
+"""Contract the compact fiber array `A` `(n_out, n_in, dep…)` — or `Aᵀ` under `transpose` — along the
 operative axis of `src` into `dest`. `perm` gathers `src` into `(axis, nondep…, dep…)` order.
 """
 function _dense_contract!(dest, src, A, perm, gathered_in, gathered_out, transpose::Bool)
@@ -80,13 +89,12 @@ function _dense_contract!(dest, src, A, perm, gathered_in, gathered_out, transpo
 end
 
 # kernel_scratch — the gather plan #
-#---------------------------------#
+#----------------------------------#
 
-"The scratch a `DenseKernel` contraction needs: the src-gather perm and two work-buffers."
 function kernel_scratch(k::DenseKernel, start_layout::GriddedLayout, end_layout::GriddedLayout,
                         ::Type{T}) where {T}
     f        = k.field
-    gperm, _ = _gather_perm(f.operative_dim, f.dep_dims, Val(length(start_layout)))
+    gperm, _ = _gather_perm(operative_dim(f), dep_dims(f), Val(naxes(start_layout)))
     gsz = max(prod(layout_size(start_layout)), prod(layout_size(end_layout)))
     return (gather_perm = gperm, gather_in = zeros(T, gsz), gather_out = zeros(T, gsz))
 end
@@ -94,24 +102,18 @@ end
 # Shared dense-contraction helpers #
 #----------------------------------#
 
-"The leading `(rows, cols)` panel of an array whose remaining dims are singletons."
 _panel(X) = reshape(X, size(X, 1), size(X, 2))
 
-"Contract the single fiber `M` against `in_mat` into `out_mat`, applying `Mᵀ` under `transposed`."
-function _single_matmul!(out_mat, M, in_mat, transposed::Bool)
-    Mmat = _panel(M)
-    mul!(_panel(out_mat), transposed ? transpose(Mmat) : Mmat, _panel(in_mat))
-    return out_mat
-end
-
-"Contract fiber batch `M` `(n_out, n_in, n_dep)` against `in_mat` into `out_mat`, applying `Mᵀ` under `transpose`."
-function _batched_matmul!(out_mat, M, in_mat, n_dep::Int, transpose::Bool)
-    n_dep == 1 && return _single_matmul!(out_mat, M, in_mat, transpose)
+function _batched_matmul!(out_mat, M, in_mat, n_dep::Int, transposed::Bool)
+    if n_dep == 1                                     # one fiber: plain matrices, no batch
+        Mmat = _panel(M)
+        mul!(_panel(out_mat), transposed ? transpose(Mmat) : Mmat, _panel(in_mat))
+        return out_mat
+    end
     Mmats  = reshape(M, size(M, 1), size(M, 2), n_dep)
-    Mbatch = transpose ? batched_transpose(Mmats) : Mmats
+    Mbatch = transposed ? batched_transpose(Mmats) : Mmats
     batched_mul!(out_mat, Mbatch, in_mat)
     return out_mat
 end
 
-"Shape of `A` permuted by `perm` (a tuple), as a tuple — for sizing gathered buffers."
 _gathered_shape(A, perm) = ntuple(i -> size(A, perm[i]), Val(ndims(A)))

@@ -8,8 +8,9 @@ function AssetPriceChangeStage(start_layout::GriddedLayout,
                                wealth_axis::Symbol=:wealth,
                                q_field::Symbol=:q,
                                q_last_field::Symbol=:q_last)
-    wealth_post = DepClosure((wealth_axis, holdings_axis), true) do nt
+    # One name per axis: the single-asset case has `holdings_axis == wealth_axis`.
+    wp = RuntimePayload{(unique((wealth_axis, holdings_axis))..., :env), true}() do nt
         nt[wealth_axis] + (getfield(nt.env, q_field) - getfield(nt.env, q_last_field)) * nt[holdings_axis]
     end
-    return WealthChangeStage(start_layout, end_layout; wealth_post, axis=wealth_axis)
+    return WealthChangeStage(start_layout, end_layout; wealth_post = wp, axis=wealth_axis)
 end

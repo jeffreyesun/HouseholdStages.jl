@@ -23,8 +23,8 @@ function collective_steady_state(p = collective_params; verbosity = 1)
 
     res = solve_steady_state_given_env!(hh, env)
     (; V, Λ, history) = res
-    K = compute_moments(hh, Λ, env).K_supplied
-    top_mass = sum(Λ[end, :]) / sum(Λ)
+    K = res.moments.K_supplied
+    top_mass = res.moments.top_mass / sum(Λ)
 
     if verbosity > 0
         @printf "Collective-household steady state (β = %.2f, σ_A = %.1f, σ_B = %.1f, μ = %.2f, s = %.2f, r = %.3f)\n" p.β p.σ_A p.σ_B p.μ p.s p.r

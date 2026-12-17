@@ -28,8 +28,8 @@ grid value to its calibrated bound).
 ```
 β = 0.96, σ = 1.5, r = 0.0300;  bounds B(y) = [−0.5, −1.5, −2.5] for y = [0.5, 1.0, 1.5]
 ΣΛ = 1.000000,  A_mean = +3.19,  VFI iters = 414
-  mean a | low income  = +0.63   (bound −0.50)
-  mean a | high income = +1.51   (bound −2.50)
+  mean a | low income  = +1.88   (bound −0.50)
+  mean a | high income = +4.49   (bound −2.50)
 ```
 
 The solvency floor is respected **exactly** — zero mass below each per-state

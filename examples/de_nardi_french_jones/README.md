@@ -9,15 +9,13 @@ uncertain death (reinforced here by a bequest motive).
 
 ## The household block (dogfooding)
 
-A single existing library object — `replicate_age` of a `∘`-chain of **exported
-stages only**:
+The solved block is one age-slice `∘`-chain of **exported stages only**:
 
 ```julia
-replicate_age( MarkovStage(:health)            # good/bad health dynamics
-             ∘ WealthChangeStage(medical)       # x = max((1+r)w + pension − m(health,age), c_floor)
-             ∘ ConsumptionSavingsStage(:wealth) # pick next assets a', c = x − a'
-             ∘ ExogenousExit(survival, bequest), # health-&-age-dependent mortality
-             N; axis = :age )
+MarkovStage(:health)               # good/bad health dynamics
+∘ WealthChangeStage(medical)       # x = max((1+r)w + pension − m(health,age), c_floor)
+∘ ConsumptionSavingsStage(:wealth) # pick next assets a', c = x − a'
+∘ ExogenousExit(survival, bequest) # health-&-age-dependent mortality
 ```
 
 - **Stochastic medical expense.** `WealthChangeStage` maps wealth to cash-on-hand
@@ -29,17 +27,23 @@ replicate_age( MarkovStage(:health)            # good/bad health dynamics
   dep closure `s(health, env.age)`. The dying `(1−s)` fraction LEAVES the cohort
   each age, so the cohort shrinks with age — correct here: a retired cohort dies
   out, and there is no entry.
-- **Identical age-slices.** `replicate_age` requires identical slices, so both the
-  medical expense and the survival hazard read the age through the per-age `env`.
-- **No new stages, no `src/` edits.** The finite-horizon sweep is example-side.
+- **One slice for every age.** Both the medical expense and the survival hazard
+  read the age through the per-age `env`, so the same chain serves every age.
+- **The N-fold product.** `dfj_household` builds `replicate_across` of the chain
+  over `:age`; `test/test_example_de_nardi_bequests.jl` uses it to exercise the
+  product-over-regridding-chains construction. The driver solves one age chain.
+- **No new stages, no `src/` edits.** The finite-horizon sweeps use the exported
+  `solve_transition_given_env_path!` on one age chain.
 
 ## The driver (example-side)
 
-`steady_state.jl` runs a single **backward sweep** `a = N…1` (threading each
-age-(a+1)'s continuation into age-a's `replicate_age` component — a `ProductStage`
-does not do this) followed by a **forward cohort simulation** `a = 1…N` in which
-the exit composite leaks the dying fraction each age. Newly-retired agents start
-at assets `w_init` with the stationary health distribution.
+`steady_state.jl` runs the exported path solver on one age chain
+(`dfj_age_chain`): a **backward sweep** `a = N…1` with terminal value zero,
+threading each age-(a+1)'s continuation into age `a` through the per-age env
+path, then a **forward cohort simulation** `a = 1…N` in which the exit composite
+leaks the dying fraction each age. Newly-retired agents start at assets
+`w_init` with the stationary health distribution. The block's own moments give
+the survivor wealth and surviving-mass profiles by age.
 
 ## Run
 
@@ -52,12 +56,12 @@ Representative output (default calibration, `N = 20`, `N_w = 100`):
 ```
 V finite                : true
 surviving mass age 1→N  : 1.0000 → 0.0159
-mean wealth age 1→N     : 7.89 → 0.51
-asset half-life reached : age 11
+mean wealth age 1→N     : 7.89 → 0.48
+asset half-life reached : age 10
 ```
 
-The survivor wealth profile declines **slowly** — ~80% of initial assets retained
-at age 5, ~51% at age 10 — driven by the precautionary buffer against medical
+The survivor wealth profile declines **slowly** — ~78% of initial assets retained
+at age 5, ~49% at age 10 — driven by the precautionary buffer against medical
 risk plus the bequest motive, while the cohort thins out via health/age mortality.
 
 ## Moments

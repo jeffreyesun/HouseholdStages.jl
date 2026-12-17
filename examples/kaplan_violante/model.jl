@@ -81,7 +81,7 @@ function kv_household(p = KVParams())
     axes_base = (:liquid   => GriddedContinuous(bgrid),
                  :illiquid => GriddedContinuous(agrid),
                  :income   => Discrete(p.y_grid))
-    block = GriddedLayout(axes_base..., :illiquid_choice => Discrete([1]))           # singleton
+    layout = GriddedLayout(axes_base..., :illiquid_choice => Discrete([1]))           # singleton
     full  = GriddedLayout(axes_base..., :illiquid_choice => Discrete(collect(1:n_choice)))
 
     # New illiquid level a' implied by a choice index, given the old level a.
@@ -90,26 +90,24 @@ function kv_household(p = KVParams())
     deposit(ac, a) = Int(ac) == noadjust ? 0.0 : agrid[Int(ac)] - (1 + p.r_a) * a
     fixedcost(ac)  = Int(ac) == noadjust ? 0.0 : p.κ_f
 
-    shock   = MarkovStage(block; axis = :income, transition_matrix = p.P_y)
-    receipt = WealthChangeStage(block; axis = :liquid,                               # liquid cash = (1+r_b)b + w·y
+    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y')
+    receipt = WealthChangeStage(layout; axis = :liquid,                               # liquid cash = (1+r_b)b + w·y
         wealth_post = (; liquid, income) -> (1 + p.r_b) * liquid + p.w * income)
-    choose  = ArgmaxStage(block, full; axis = :illiquid_choice, reward = zeros(n_choice, 1))
+    choose  = ArgmaxStage(layout, full; axis = :illiquid_choice, reward = zeros(n_choice, 1))
     debit   = WealthChangeStage(full; axis = :liquid,                                # b ↦ max(b − d − κ_f, ε)
         wealth_post = (; illiquid_choice, illiquid, liquid) ->
             max(liquid - deposit(illiquid_choice, illiquid) - fixedcost(illiquid_choice), p.ε))
     credit  = WealthChangeStage(full; axis = :illiquid,                              # a ↦ a'
         wealth_post = (; illiquid_choice, illiquid) -> a_next(illiquid_choice, illiquid))
     forget  = ForgetfulSumStage(full; axis = :illiquid_choice)
-    savings = ConsumptionSavingsStage(block; β = p.β, axis = :liquid,                # consume from post-deposit liquid
-        utility = (cell, c) -> u_crra(c, Val(p.σ)))
+    savings = ConsumptionSavingsStage(layout; β = p.β, axis = :liquid,                # consume from post-deposit liquid
+        utility = (; c) -> u_crra(c, Val(p.σ)))
 
     hh = shock ∘ receipt ∘ choose ∘ debit ∘ credit ∘ forget ∘ savings
-    return define_moments!(hh;
-        mean_liquid   = at_end(integrand = :liquid,   reduce = sum),
-        mean_illiquid = at_end(integrand = :illiquid, reduce = sum),
-        frac_htm      = at_end(
-            integrand = (; liquid, illiquid) ->
-                (liquid <= bgrid[2] + 1e-9 && illiquid > agrid[2]) ? 1.0 : 0.0,
-            reduce = sum),
+    return moments_at_end(hh;
+        mean_liquid   = :liquid,
+        mean_illiquid = :illiquid,
+        frac_htm      = (; liquid, illiquid) ->
+            (liquid <= bgrid[2] + 1e-9 && illiquid > agrid[2]) ? 1.0 : 0.0,
     )
 end

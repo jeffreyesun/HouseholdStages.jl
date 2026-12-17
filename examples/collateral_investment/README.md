@@ -68,7 +68,7 @@ then the productivity Markov chain.
 **Contrast with capital as a carried state.** If capital were instead a *stock* the firm
 carried across periods — `k` a second continuous axis, with a literal
 `BorrowingConstraintStage` gate enforcing `k' ≤ λ·a'` — the constraint would couple two
-continuous axes and require the §5(ii) **two-axis auxiliary-axis machinery** (a constraint
+continuous axes and require the **two-axis auxiliary-axis machinery** (a constraint
 gate on one axis indexed by another). The static-rental form sidesteps all of that: the
 constraint is a `min` inside a scalar profit function, and the block stays a one-dimensional
 savings spine. The static-rental form is therefore both the **faithful** Moll decomposition

@@ -3,7 +3,7 @@ using HouseholdStages
 const H = HouseholdStages
 
 # The payload vocabulary of `STRATIFIED_CONTRACT.md` §4: what a stratified driver hands a fiber op at
-# each stratum. Dispatch is the whole validator, so these are tests of dispatch — that each carrier
+# each stratum. Dispatch is the whole validator, so these are tests of dispatch — that each payload
 # resolves to the slice its own conformance says it should, that the degenerate geometries behave,
 # and that resolving a slice costs nothing.
 
@@ -46,27 +46,15 @@ end
 @testset "slice protocol — a MatrixField projects onto its declared deps" begin
     layout = GriddedLayout(:a => GriddedContinuous(collect(1.0:4)),
                            :z => Discrete([1.0, 2.0, 3.0]))
-    f = H.matrix_field(Float64, layout, layout, :a, (; z) -> fill(10z, 4, 4))
-    H.fill_field!(f, (; z) -> fill(10z, 4, 4), layout, :a, nothing)
+    fsrc = H.Source{:matrix}((; z) -> fill(10z, 4, 4))
+    f = H.matrix_field(Float64, layout, layout, :a, fsrc)
     for c in H._strata((4, 3), Val(1))
         @test H._slice(f, c, Val(1)) == fill(10.0 * c[2], 4, 4)
     end
     # A dep-free field is the same fiber at every stratum.
-    g = H.matrix_field(Float64, layout, layout, :a, ones(4, 4))
-    H.fill_field!(g, ones(4, 4), layout, :a, nothing)
+    gsrc = H.Source{:matrix}(ones(4, 4))
+    g = H.matrix_field(Float64, layout, layout, :a, gsrc)
     @test all(H._slice(g, c, Val(1)) == ones(4, 4) for c in H._strata((4, 3), Val(1)))
-end
-
-@testset "slice protocol — a ScalarField slices through its bshape" begin
-    layout = GriddedLayout(:a => GriddedContinuous(collect(1.0:4)), :z => Discrete([1.0, 2.0]))
-    varying = H.ScalarField((; a) -> 2a, layout)      # varies ALONG the operative axis: m = 1
-    for c in H._strata((4, 2), Val(1))
-        @test collect(H._slice(varying, c, Val(1))) == 2 .* collect(1.0:4)
-    end
-    @test H._slice(H.ScalarField(3.0, layout), CartesianIndex(1, 1), Val(1)) === 3.0
-    # A field constant along the operative axis is `m = 0`; no fiber op consumes one, and which of
-    # scalar or one-element fiber the driver should deliver is not yet settled.
-    @test_throws AssertionError H._slice(H.ScalarField((; z) -> 5z, layout), CartesianIndex(1, 2), Val(1))
 end
 
 @testset "slice protocol — degenerate geometries" begin
@@ -93,8 +81,8 @@ sweep(p, dims, adim) = sum(length(H._slice(p, c, adim)) for c in H._strata(dims,
     dims   = (4, 3, 2)
     layout = GriddedLayout(:a => GriddedContinuous(collect(1.0:4)),
                            :z => Discrete([1.0, 2.0, 3.0]))
-    f = H.matrix_field(Float64, layout, layout, :a, ones(4, 4))
-    H.fill_field!(f, ones(4, 4), layout, :a, nothing)
+    fsrc = H.Source{:matrix}(ones(4, 4))
+    f = H.matrix_field(Float64, layout, layout, :a, fsrc)
 
     for p in (reshape(collect(1.0:24), dims),        # per-cell
               reshape(collect(1.0:8), (4, 1, 2)),    # per-cell with a broadcast dim

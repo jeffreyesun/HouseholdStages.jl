@@ -4,11 +4,11 @@
 
 # A firm accumulating an intangible KNOWLEDGE stock via R&D, subject to a CONVEX
 # R&D cost and a stochastic demand/productivity shifter. Textbook smooth-investment
-# example in the §1 stock-investment family. The within-period firm block is
+# example of convex-cost stock investment. The within-period firm block is
 # EXISTING library stages, in time order, with NO bespoke stage —
 #
 #     DemandShock ∘ Revenue ∘ DoRnD
-#   = MarkovStage(:shock) ∘ UtilityStage(shock·knowledge^η) ∘ CapitalInvestmentStage(:knowledge)
+#   = MarkovStage(:shock) ∘ UtilityStage(shock·knowledge^η) ∘ (ArgmaxStage(:knowledge) ∘ TimeDiscountingStage)
 #
 # `DemandShock` — `MarkovStage` on the demand/productivity axis `:shock`: an
 #                 AR(1)-in-logs shifter (Rouwenhorst-discretized) scaling revenue.
@@ -16,20 +16,18 @@
 #                 value. The LOAD-BEARING stage: revenue depends on BOTH the
 #                 knowledge stock `knowledge` AND the demand state `shock`, and a
 #                 `UtilityStage` closure `(; knowledge, shock) -> shock·knowledge^η`
-#                 reads both axes. `CapitalInvestmentStage`'s own `(value; env)` closures
-#                 see ONLY the operative axis (`knowledge`) and `env`, so the
-#                 `shock` dependence CANNOT live in the R&D stage. Splitting the
-#                 shock-dependent revenue into a separate `UtilityStage` is what
-#                 gives the knowledge stock a NON-degenerate cross-section: R&D
-#                 responds to demand purely through the continuation value, and the
-#                 persistent `shock` chain spreads the stationary mass over
+#                 reads both axes. Keeping the shock-dependent revenue in its own
+#                 stage leaves `DoRnD` purely about adjustment: R&D responds to
+#                 demand through the continuation value, and the persistent
+#                 `shock` chain spreads the stationary mass over
 #                 `(knowledge, shock)`.
-# `DoRnD`       — `CapitalInvestmentStage` on `:knowledge`: from `knowledge` the firm picks
-#                 next knowledge `knowledge'`, paying a convex cost
-#                 `c_rnd·i^{1/γ}` on GROSS R&D `i = knowledge' − (1−δ_z)knowledge`
-#                 (`γ < 1` ⇒ exponent `1/γ > 1`, convex) and discounting by `β`.
-#                 Production in this stage is 0 (revenue lives in the `UtilityStage`);
-#                 only the R&D cost + knowledge depreciation are here.
+# `DoRnD`       — `ArgmaxStage` on `:knowledge` over the pairwise reward
+#                 `−c_rnd·max(knowledge' − (1−δ_z)knowledge, 0)^{1/γ}`, discounted by a
+#                 `TimeDiscountingStage`: from `knowledge` the firm picks next
+#                 knowledge `knowledge'`, paying a convex cost `c_rnd·i^{1/γ}` on
+#                 GROSS R&D `i = knowledge' − (1−δ_z)knowledge` (`γ < 1` ⇒ exponent
+#                 `1/γ > 1`, convex) and discounting by `β`. Revenue lives in the
+#                 `UtilityStage`; only the R&D cost + knowledge depreciation are here.
 #
 # Why depreciation is needed for a finite optimum. With concave revenue
 # `shock·knowledge^η` (η < 1) and a one-time convex R&D cost, undepreciated
@@ -37,12 +35,11 @@
 # without bound. Knowledge depreciation `δ_z` makes maintaining the stock costly
 # every period (holding `knowledge` needs gross R&D `δ_z·knowledge` at cost
 # `c_rnd(δ_z·knowledge)^{1/γ}`), so for `1/γ > η` the per-period payoff is
-# eventually decreasing and the optimum is finite. `CapitalInvestmentStage` carries
+# eventually decreasing and the optimum is finite. The reward carries
 # depreciation in its gross-investment definition `i = knowledge' − (1−δ_z)knowledge`.
 #
 # The reward `−c_rnd·(knowledge' − (1−δ_z)knowledge)^{1/γ}` is supermodular in
-# `(knowledge', knowledge)`, so `CapitalInvestmentStage`'s divide-and-conquer monotone solve
-# is valid. Prices are exogenous (partial equilibrium): the "outer loop" is a
+# `(knowledge', knowledge)`. Prices are exogenous (partial equilibrium): the "outer loop" is a
 # single stationary `solve_steady_state_given_env!` over `(knowledge, shock)`.
 
 using HouseholdStages
@@ -104,12 +101,13 @@ end
 
 """
 Build the R&D / knowledge-investment firm block
-`MarkovStage(:shock) ∘ UtilityStage(shock·knowledge^η) ∘ CapitalInvestmentStage(:knowledge)`,
-with `mean_knowledge`, `mean_revenue`, and `mean_shock` moments attached.
+`MarkovStage(:shock) ∘ UtilityStage(shock·knowledge^η) ∘ (ArgmaxStage(:knowledge) ∘ TimeDiscountingStage)`,
+with `mean_knowledge`, `mean_revenue`, and `mean_shock` moments attached, and the
+marginals `k_marg`, `s_marg` and the conditional mean `k_by_shock`.
 
 The demand axis `:shock` carries `exp(grid)` (mean log-shock ≈ 0, mean shock ≈ 1).
-Revenue `shock·knowledge^η` lives in a `UtilityStage` reading BOTH axes — the R&D
-stage's `(value; env)` closures cannot see `shock`, so this split is what gives the
+Revenue `shock·knowledge^η` lives in a `UtilityStage` reading BOTH axes, leaving the
+R&D argmax purely about adjustment — this split is what gives the
 knowledge stock a non-degenerate cross-section over `(knowledge, shock)`.
 """
 function rnd_investment_household(p = rnd_investment_params)
@@ -121,21 +119,21 @@ function rnd_investment_household(p = rnd_investment_params)
         :shock     => Discrete(s_grid),
     )
 
-    shock   = MarkovStage(layout; axis = :shock, transition_matrix = P_s)
+    shock   = MarkovStage(layout; axis = :shock, transition_matrix = P_s')
     revenue = UtilityStage(layout;
         utility = (; knowledge, shock) -> shock * knowledge^p.η)        # reads BOTH knowledge and shock
-    do_rnd  = CapitalInvestmentStage(layout;
-        axis         = :knowledge,
-        β            = p.β,
-        depreciation = p.δ_z,
-        production   = (k) -> 0.0,                                 # revenue lives in the UtilityStage
-        effort_cost  = (i) -> p.c_rnd * i^(1 / p.γ))               # convex R&D cost on gross R&D i ≥ 0
+    do_rnd  = ArgmaxStage(layout; axis = :knowledge,
+        reward = (; before, after) -> -p.c_rnd * max(after - (1 - p.δ_z) * before, 0.0)^(1 / p.γ)) ∘
+        TimeDiscountingStage(layout; β = p.β)                            # convex R&D cost on gross R&D i ≥ 0
 
     hh = shock ∘ revenue ∘ do_rnd
-    return define_moments!(hh;
-        mean_knowledge = at_end(integrand = :knowledge, reduce = sum),
-        mean_revenue   = at_end(integrand = (; knowledge, shock) -> shock * knowledge^p.η, reduce = sum),
-        mean_shock     = at_end(integrand = :shock, reduce = sum))
+    return with_moments(hh;
+        mean_knowledge = at_end(:knowledge),
+        mean_revenue   = at_end((; knowledge, shock) -> shock * knowledge^p.η),
+        mean_shock     = at_end(:shock),
+        k_marg         = at_end(1.0; by = :knowledge),
+        s_marg         = at_end(1.0; by = :shock),
+        k_by_shock     = at_end(:knowledge; by = :shock))
 end
 
 

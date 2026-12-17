@@ -88,16 +88,16 @@ function ks_household(p = ks_params)
         :income => Discrete(p.y_grid),
     )
 
-    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y)
+    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y')
     receipt = IncomeStage(layout) # defaults: (; axis = :wealth)
     savings = ConsumptionSavingsStage(layout;
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.γ)),
-    ) # defaults: (; axis = :wealth, utility_axes = nothing, skip_monotonicity_check = false)
+        utility = (; c) -> u_crra(c, Val(p.γ)),
+    ) # defaults: (; axis = :wealth, skip_monotonicity_check = false)
 
     hh = shock ∘ receipt ∘ savings
-    return define_moments!(hh;
-        K_supplied = at_end(integrand = :wealth, reduce = sum),
+    return moments_at_end(hh;
+        K_supplied = :wealth,
     )
 end
 

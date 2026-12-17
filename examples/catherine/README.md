@@ -10,14 +10,12 @@ aggregate state. This example overlays the countercyclical income process of
 
 ## The household block (existing stages only)
 
-The CGM four-stage chain, with the income shock's transition swapped for the
-countercyclical **env-closure**:
+The CGM four-stage one-period chain, with the income shock's transition swapped
+for the countercyclical **env-closure**:
 
 ```
-replicate_age(
-    MarkovStage(:income; transition_matrix = (; env) -> catherine_T(env.z))
-        ∘ Receipt ∘ ConsumptionSavings ∘ Portfolio,
-    N; axis = :age)
+MarkovStage(:income; transition_matrix = (; env) -> catherine_T(env.z))
+    ∘ Receipt ∘ ConsumptionSavings ∘ Portfolio
 ```
 
 | stage | library object | role |
@@ -32,13 +30,21 @@ env-closure (a Tauchen fill whose conditional variance rises in recessions, at
 fixed persistence) bolted onto its income shock. The income `MarkovStage`
 re-seats its transition whenever `env.z` changes.
 
+The block emits per-period moments: `mean_wealth` at the start of the period,
+`mean_consumption` on the savings leaf, and `risky_share_mass` over
+`cohort_mass` at the portfolio leaf — the cohort-weighted risky share at the
+portfolio input.
+
 ## Solve
 
-In a life-cycle solve the aggregate state `z` is fixed over the cohort's life,
-so we run the whole backward+forward sweep **twice** on the same household
-object — every age facing the boom transition, then every age facing the
-recession transition — and compare. (No fixed-point iteration: a life-cycle
-solve is one backward sweep plus one forward cohort simulation.)
+The aggregate state `z` is fixed over the cohort's life, so the block runs
+along the per-age env path `(; y = age_earnings(a), z)` through the exported
+`solve_transition_given_env_path!`: one backward sweep over ages with terminal
+value zero, then one forward sweep carrying the newborn cohort from age 1 to
+`N`. The whole solve runs **twice** on the same household object — every age
+facing the boom transition, then every age facing the recession transition —
+and the two are compared. No fixed-point iteration: a life-cycle solve is one
+backward sweep plus one forward cohort simulation.
 
 ## Results (`σ = 4`, premium ≈ 5%, σ_rec = 0.24 = 2 × σ_boom)
 

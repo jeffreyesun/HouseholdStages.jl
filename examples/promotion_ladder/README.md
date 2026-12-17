@@ -30,7 +30,7 @@ The climb / stay / demotion kernels are row-stochastic matrices built by plain h
 (`climb_kernel`, `identity_kernel`, `demotion_kernel`) — economic **data** fed to existing
 stages, not new stages.
 
-## The §3 contrast: two directions of one hazard control
+## The contrast: two directions of one hazard control
 
 `Promotion` is `MixingStage` in the **SEARCH direction** — pay a convex cost to
 transition UP (`K_A = climb`, `K_B = I`). This is the exact **mirror** of

@@ -55,8 +55,8 @@ A damped fixed point on the whole `q` schedule (an `(N_a, N_y)` matrix), the
 schedule analogue of the `examples/aiyagari` tatonnement on a scalar `K`:
 
 1. guess `q` → solve the household `V`/`Λ` at `env = (; ŷ, rf, q)`;
-2. read the per-cell repay/default policy off the solved `DefaultStage`
-   (`policy(::ArgmaxStage)` — ordinary "reach into the solved block" driver work);
+2. read the per-cell repay/default policy from the block's seated `default_choice`
+   policy, declared on the `DefaultStage` when the block is built;
 3. reprice `q'(a',y) = (1/(1+rf))·(1 − Σ_{y'} P[y,y']·default(a',y'))`;
 4. damp `q ← q + speed·(q' − q)` and repeat to a fixed point.
 

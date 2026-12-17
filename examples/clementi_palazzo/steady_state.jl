@@ -14,35 +14,10 @@ include("model.jl")
 using Printf
 
 """
-Best continuation value `C(k,z) = max_{k'}[ −φ·max(k'−(1−δ)k,0)² + β·E_{z'|z}V(k',z') ]`
-— the value the EndogenousExit stage compares against scrap (a firm exits when `C < scrap`).
-Reconstructed directly from the solved value `V` (shape `(N_k, N_z)`) so the exit set is
-computable in the cross-section, exactly replicating the CapitalInvestmentStage reward
-(convex cost on gross investment, disinvestment free) and discount.
-"""
-function best_continuation(V_kz::AbstractMatrix, k_grid::AbstractVector, P_z::AbstractMatrix, p)
-    β  = 1 / (1 + p.r)
-    EV = V_kz * permutedims(P_z)               # EV[k',z] = Σ_z' P(z→z')·V(k',z')
-    N_k, N_z = size(V_kz)
-    C = similar(V_kz)
-    for z in 1:N_z, ik in 1:N_k
-        k = k_grid[ik]
-        best = -Inf
-        for jk in 1:N_k
-            i    = max(k_grid[jk] - (1 - p.δ) * k, 0.0)
-            cand = -p.φ * i^2 + β * EV[jk, z]
-            cand > best && (best = cand)
-        end
-        C[ik, z] = best
-    end
-    return C
-end
-
-"""
 Solve the Clementi–Palazzo stationary firm distribution at given prices. Runs one
 `solve_steady_state_given_env!` over the `(k, z, exiting)` block, then reports: V
-finiteness, total firm mass, the stationary exit rate (mass-weighted fraction of
-incumbents whose best continuation falls below scrap, plus the mass-balance cross-check
+finiteness, total firm mass, the stationary exit rate (the mass the exit stage removes,
+its `pre_exit` minus `post_exit` moments, plus the mass-balance cross-check
 entry-inflow / mass), mean capital, mass-weighted mean productivity vs the entrant mean
 (survivor selection), the spread of the k-marginal, the capital-rises-in-z check, and the
 free-entry residual at a sample entry cost.
@@ -59,42 +34,33 @@ function clementi_palazzo_steady_state(p = clementi_palazzo_params; c_e = 5.0, v
     ν          = invariant_dist(P_z)
     g          = entrant_distribution(ν, p.N_k)
 
-    # Collapse the singleton :exiting axis ⇒ work over the (k, z) grid.
-    V_kz   = reshape(V, p.N_k, p.N_z)
-    Λ_kz   = reshape(Λ, p.N_k, p.N_z)
     k_grid = collect(range(p.k_min, p.k_max; length = p.N_k))
 
-    m    = compute_moments(firm, Λ, env)
+    m    = res.moments
     mass = m.mass
 
-    # Exit set in the cross-section: cells whose best continuation C(k,z) < scrap(k) = resale·k.
-    # The distribution FACING the exit stage is the stationary Λ plus the just-arrived entrants
-    # (entry then the identity-on-Λ profit stage precede exit), so the pre-exit mass at the
-    # low-(k,z) exit cells includes the entrant duds who liquidate on arrival.
-    C          = best_continuation(V_kz, k_grid, P_z, p)
-    scrap      = p.resale .* k_grid                    # scrap(k), broadcast over z below
-    exits      = C .< scrap                            # (N_k, N_z) Bool
-    g_kz       = reshape(p.M .* g, p.N_k, p.N_z)       # entrant inflow on the (k, z) grid
-    predist    = Λ_kz .+ g_kz                          # distribution the exit stage screens
-    exit_flow  = sum(predist[exits])                   # mass that exits per period
+    # Exit flow: the mass the exit composite removes, read from its pre-/post-exit mass
+    # moments. The distribution facing the exit stage is the stationary Λ plus the
+    # just-arrived entrants (entry and the identity-on-Λ profit stage precede exit), so
+    # entrant duds who liquidate on arrival are counted.
+    exit_flow  = m.pre_exit - m.post_exit              # mass that exits per period
     entry_flow = p.M * sum(g)                          # mass that enters per period
-    exit_rate  = exit_flow / max(sum(Λ_kz), eps())     # exits per stationary incumbent
+    exit_rate  = exit_flow / max(mass, eps())          # exits per stationary incumbent
     # Mass-balance check: in steady state exit flow = entry flow (mass in = mass out).
     exit_rate_balance = entry_flow / max(mass, eps())
 
     # Survivor selection: mass-weighted mean z vs the entrant mean (∑ ν·z).
-    z_marg        = vec(sum(Λ_kz; dims = 1))
     mean_z_surv   = mass > 0 ? m.mean_z / mass : NaN
     mean_z_entry  = sum(ν .* z_grid)
 
     # Capital marginal: spread + capital-rises-in-z policy profile.
-    k_marg      = vec(sum(Λ_kz; dims = 2))
+    k_marg      = m.mass_by_k
     occupied    = count(>(1e-10), k_marg)
     cdf         = cumsum(k_marg) ./ max(sum(k_marg), eps())
     q10         = k_grid[findfirst(>=(0.10), cdf)]
     q50         = k_grid[findfirst(>=(0.50), cdf)]
     q90         = k_grid[findfirst(>=(0.90), cdf)]
-    mean_k_by_z = vec(sum(k_grid .* Λ_kz; dims = 1)) ./ max.(z_marg, eps())
+    mean_k_by_z = m.k_by_z ./ max.(m.mass_by_z, eps())
     k_rising    = issorted(mean_k_by_z)
 
     fe_resid = free_entry_residual(V, g, c_e)
@@ -107,7 +73,7 @@ function clementi_palazzo_steady_state(p = clementi_palazzo_params; c_e = 5.0, v
         @printf "  V finite everywhere      = %s\n" all(isfinite, V)
         @printf "  firm mass                = %.4f  (entry in, exit out — NOT conserved)\n" mass
         @printf "  exit flow vs entry flow  = %.4f vs %.4f   [mass balance: should match]\n" exit_flow entry_flow
-        @printf "  exit rate (C < scrap)    = %.4f   [exits per stationary incumbent]\n" exit_rate
+        @printf "  exit rate (exit stage)   = %.4f   [exits per stationary incumbent]\n" exit_rate
         @printf "  exit rate (mass balance) = %.4f   [entry inflow / mass — cross-check]\n" exit_rate_balance
         @printf "  mean k                   = %.4f\n" (mass > 0 ? m.mean_k / mass : NaN)
         @printf "  mean profit (z·k^α)      = %.4f\n" (mass > 0 ? m.mean_profit / mass : NaN)
@@ -124,7 +90,7 @@ function clementi_palazzo_steady_state(p = clementi_palazzo_params; c_e = 5.0, v
 
     return (; V, Λ, m, mass, exit_flow, entry_flow, exit_rate, exit_rate_balance,
               mean_z_surv, mean_z_entry, mean_k_by_z, k_rising, occupied,
-              q10, q50, q90, C, exits, fe_resid, history)
+              q10, q50, q90, fe_resid, history)
 end
 
 

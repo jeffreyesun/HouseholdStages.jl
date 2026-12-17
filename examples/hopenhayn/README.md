@@ -1,6 +1,6 @@
 # Hopenhayn (1992) — firm entry & exit
 
-A firm is an **agent block** under the §6 household↔firm dictionary; nothing in the
+A firm is an **agent block**, read through the firm readings in `STAGES.md`; nothing in the
 `V`/`Λ` machinery knows household from firm. This example reads the demographic stages
 as firm turnover:
 
@@ -27,7 +27,7 @@ V(z) = π(z) + max{ scrap , β·E[V(z')|z] }.
 ```
 
 `Shock` forms the continuation expectation `E[V(z')|z]`; `Discount` scales by `β =
-1/(1+r)`; `Exit` is the optimal-stopping `max(continuation, scrap)` — the §5(i)
+1/(1+r)`; `Exit` is the optimal-stopping `max(continuation, scrap)` — the
 keep-vs-stop `ArgmaxStage` that the exit composite wraps over a transient `:exiting`
 axis (declared at size 1, grown to 2, collapsed back); `Profit` adds the per-period
 operating profit (the static labour choice is closed-form-substituted, so productivity
@@ -53,7 +53,7 @@ julia --project=. examples/hopenhayn/steady_state.jl
 ```
 
 At the default calibration the block solves to a finite value everywhere, a stationary
-firm mass ≈ 11.3, an exit rate ≈ 5.6%, and survivor selection lifts mean productivity
+firm mass ≈ 11.3, an exit rate ≈ 8.8% (entrant inflow over firm mass), and survivor selection lifts mean productivity
 (≈ 1.46) above the entrant mean (≈ 1.0) — low-`z` firms exit, the survivors are
 positively selected.
 
@@ -61,5 +61,5 @@ positively selected.
 
 **Hopenhayn–Rogerson (1993)** adds a firing cost for employment-protection policy: this
 is the Hopenhayn chain with an extra `ArgmaxStage(:n over {keep, adjust})` carrying the
-firing cost on an employment axis (the §5(i) keep/adjust shape of
+firing cost on an employment axis (the keep/adjust shape of
 `examples/lumpy_labor`). A one-stage extension on the same chain.

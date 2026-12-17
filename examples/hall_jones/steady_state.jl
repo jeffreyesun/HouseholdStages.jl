@@ -2,60 +2,46 @@
 # Hall–Jones — finite-horizon cohort + income comparative statics     #
 ######################################################################
 
-# Partial equilibrium (r, w exogenous), so no market to clear. The solve is a
-# finite-horizon backward induction over the health-spending block, then a forward
-# cohort sweep — the examples/health driver, here extended with the wealth/
-# consumption margin and value-of-life flow. Both loops are DRIVER logic; the
-# income LEVEL `env.w` is threaded through env, and the Hall–Jones headline is read
-# off a comparative-statics sweep over `env.w`: richer cohorts spend a higher share
-# of income on health.
+# Partial equilibrium (r, w exogenous), so no market to clear. The cohort passes
+# through `solve_transition_given_env_path!` along the per-age env path — the
+# examples/health construction, here extended with the wealth/consumption margin
+# and value-of-life flow — and the per-age profiles are read off the block's
+# start-side moments. The income LEVEL `env.w` is threaded through env, and the
+# Hall–Jones headline is read off a comparative-statics sweep over `env.w`: richer
+# cohorts spend a higher share of income on health.
 
 include("model.jl")
 
 using Printf
 
 """
-Solve the Hall–Jones health-spending cohort at income level `w` by finite-horizon
-backward induction + forward cohort simulation. Returns the per-age mean health
-and mean wealth among the living, the per-age survival mass, life expectancy, the
+Solve the Hall–Jones health-spending cohort at income level `w` by the finite-horizon
+cohort pass of `solve_transition_given_env_path!`. Returns the per-age mean health and
+mean wealth among the living, the per-age survival mass, life expectancy, the
 reconstructed per-age medical-spending share of income, and the lifetime
 health-spending share.
 """
 function hall_jones_cohort(w::Real, p = hall_jones_params; verbosity = 0)
     hh    = hall_jones_household(p)
-    cells = cell_array(end_layout(hh))                       # (N_w, N_h, 2, 1)
     hgrid = collect(range(p.h_min, p.h_max; length = p.N_h))
     wgrid = collect(Float64, axisvalues(GriddedContinuous(p.w_min, p.w_max, p.N_w; spacing = :log)))
-    sz    = size(cells)
+    sz    = layout_size(end_layout(hh))
 
     env = (; r = p.r, w = float(w))
 
-    # Backward induction — zero terminal continuation #
-    V_by_age = Vector{Array{Float64}}(undef, p.N_age)
-    V_next   = zeros(sz)
-    for t in p.N_age:-1:1
-        V_next      = copy(backward!(hh, V_next, env))
-        V_by_age[t] = V_next
-    end
-
-    # Forward cohort sweep — newborn alive at (w0, h0) #
+    # The cohort pass: backward induction `t = N…1` with zero terminal value, then the
+    # forward sweep of the newborn Dirac; each age's moments pair with its inflow.
     iw0 = argmin(abs.(wgrid .- p.w0))
     ih0 = argmin(abs.(hgrid .- p.h0))
-    Λ   = zeros(sz); Λ[iw0, ih0, 1, 1] = 1.0
-    Λ_panel = zeros(sz..., p.N_age)
-    for t in 1:p.N_age
-        Λ_panel[:, :, :, :, t] = Λ
-        backward!(hh, t < p.N_age ? V_by_age[t + 1] : zeros(sz), env)
-        Λ = copy(forward!(hh, Λ))
-    end
+    Λ_0 = zeros(sz); Λ_0[iw0, ih0, 1, 1] = 1.0
+    path = solve_transition_given_env_path!(hh, fill(env, p.N_age); Λ_0, V_T = zeros(sz))
 
-    # Per-age means among the living (the alive slice, col 1) #
-    health_of = getproperty.(cells, :health)
-    wealth_of = getproperty.(cells, :wealth)
-    alive_mass = [sum(Λ_panel[:, :, 1, 1, t])                                   for t in 1:p.N_age]
-    mean_h     = [sum(health_of[:, :, 1, 1] .* Λ_panel[:, :, 1, 1, t]) / max(alive_mass[t], eps()) for t in 1:p.N_age]
-    mean_w     = [sum(wealth_of[:, :, 1, 1] .* Λ_panel[:, :, 1, 1, t]) / max(alive_mass[t], eps()) for t in 1:p.N_age]
+    # Per-age means among the living, read from the block's start-side moments.
+    alive_mass = [m.alive_at_start for m in path.moments_path]
+    mean_h     = [m.health_at_start / max(m.alive_at_start, eps()) for m in path.moments_path]
+    mean_w     = [m.wealth_at_start / max(m.alive_at_start, eps()) for m in path.moments_path]
     life_exp   = sum(alive_mass)
+    V_finite   = all(all.(isfinite, path.V_path))
 
     # Reconstruct the medical-spending share of income from the realized health
     # path: chosen h'_t = health at the start of age t+1 (commit writes it, survival
@@ -72,7 +58,7 @@ function hall_jones_cohort(w::Real, p = hall_jones_params; verbosity = 0)
         @printf "  w = %5.2f | life exp = %5.2f | mean h (mid) = %5.2f | health share = %.3f\n" float(w) life_exp mean_h[cld(p.N_age, 2)] lifetime_share
     end
     return (; w = float(w), alive_mass, mean_h, mean_w, life_exp,
-              shares, lifetime_share, V_finite = all(all.(isfinite, V_by_age)))
+              shares, lifetime_share, V_finite = V_finite)
 end
 
 

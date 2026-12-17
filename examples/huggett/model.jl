@@ -75,7 +75,7 @@ endpoint so `0.0` appears once.
 """
 function huggett_asset_grid(p = huggett_params)
     neg = collect(range(p.a_min, 0.0; length = p.N_neg + 1))[1:end-1]      # [a_min, 0)
-    pos = GriddedContinuous(0.0, p.a_max, p.N_pos; spacing = :log).grid  # [0, a_max]
+    pos = axisvalues(GriddedContinuous(0.0, p.a_max, p.N_pos; spacing = :log))  # [0, a_max]
     return GriddedContinuous(vcat(neg, pos))   # wrap as one interpolated axis
 end
 
@@ -95,20 +95,20 @@ function huggett_household(p = huggett_params)
         :income => Discrete(p.y_grid),
     )
 
-    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y)
+    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y')
     receipt = WealthChangeStage(layout;
         wealth_post = (; wealth, income, env) -> (1 + env.r) * wealth + income,
         axis        = :wealth,
     )
     savings = ConsumptionSavingsStage(layout;
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)),
+        utility = (; c) -> u_crra(c, Val(p.σ)),
         axis    = :wealth,
-    ) # defaults: (; utility_axes = nothing, skip_monotonicity_check = false)
+    ) # defaults: (; skip_monotonicity_check = false)
 
     hh = shock ∘ receipt ∘ savings
-    return define_moments!(hh;
-        A_supplied = at_end(integrand = :wealth, reduce = sum),
+    return moments_at_end(hh;
+        A_supplied = :wealth,
     )
 end
 

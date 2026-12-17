@@ -9,30 +9,32 @@
 # survival/separation Markov. Only the labels change. The whole point:
 #
 #     Household block = MatchInvestStage ∘ SeparationStage
-#                     = CapitalInvestmentStage(:match_capital) ∘ MarkovStage(:married | match_capital)
+#                     = (ArgmaxStage(:match_capital) ∘ TimeDiscountingStage) ∘ MarkovStage(:married | match_capital)
 #
 # State = `(match_capital, married)`. Two existing stages, time-ordered (`∘` runs
 # the LEFT stage first — invest in the match, THEN draw the separation shock on the
 # chosen match capital):
 #
-#   MatchInvestStage — `CapitalInvestmentStage` on the `:match_capital` axis `m`. From match
+#   MatchInvestStage — `ArgmaxStage` on the `:match_capital` axis `m`, over the
+#       pairwise investment reward, discounted by a `TimeDiscountingStage`. From match
 #       capital `m` the couple picks next stock `m'`, paying a convex investment
 #       cost on gross investment `i = m' − (1−δ)m` (`δ` = match-capital
 #       depreciation: the match decays absent investment) and earning the match
 #       flow `production(m; env)` (Becker's match-specific surplus — the value of
-#       staying together, rising in shared/match-specific capital). This is exactly
+#       staying together, rising in shared/match-specific capital), paid only while
+#       married: a separated couple's capital earns nothing. This is exactly
 #       the Ben-Porath (1967) technology with a MARRIAGE-MATCH stock instead of
 #       human capital — the same stage as `examples/human_capital` and
 #       `examples/health`, a different flow.
 #
 #   SeparationStage — `MarkovStage` on a 2-state `:married` axis (`[1, 0]` =
-#       married, separated) whose ROW-stochastic transition is MATCH-CAPITAL-
-#       dependent via a dep closure `(; match_capital) -> [stay(m) 1−stay(m); 0 1]`.
+#       married, separated) whose column-stochastic transition is MATCH-CAPITAL-
+#       dependent via a dep closure `(; match_capital) -> [stay(m) 0; 1−stay(m) 1]`.
 #       Couples with more match-specific capital survive (stay together) with higher
 #       probability — the per-period separation hazard `1 − stay(m)` FALLS with match
-#       capital. The separated state is ABSORBING (no remarriage modelled here). On
-#       the married sub-mass the rows sum to `stay(m) < 1` — the sub-stochastic
-#       survival the model calls for — while total mass on the full
+#       capital. The separated state is ABSORBING (no remarriage modelled here). A
+#       married origin keeps only `stay(m) < 1` of its mass in the married state —
+#       the sub-stochastic survival the model calls for — while total mass on the full
 #       `(match_capital, married)` grid is conserved (it accumulates in the
 #       absorbing separated state). The retention probability `stay(m)` is a plain
 #       economic primitive (a logistic in match capital) assembled into a matrix and
@@ -42,8 +44,8 @@
 # distribution with separation but no match FORMATION leaks all mass into the
 # absorbing separated state — there is no nondegenerate stationary married-mass
 # without a forward mass-injection SOURCE (new couples entering), which is the
-# two-sided matching/formation problem and is OUT OF SCOPE here (see README — the
-# catalog's "within-match ✅", with a matching gap on formation/bargaining). The
+# two-sided matching/formation problem and is OUT OF SCOPE here (see README:
+# the block is within-match only; formation/bargaining is two-sided). The
 # finite-horizon within-match cohort sidesteps that honestly: a couple is "born"
 # (married) at match capital `m0`, invests each period, and its married-mass decays
 # along the separation curve over the duration of the relationship. No
@@ -51,16 +53,17 @@
 #
 # What is example-side (and allowed): the FINITE-HORIZON DRIVER. The age/duration-
 # specific investment-efficiency profile (the ease of building match capital, which
-# can decline with relationship duration) and the separation matrix are threaded
-# through `env`/the stage by the backward/forward sweep in `steady_state.jl` —
-# driver logic, never inside a household stage.
+# can decline with relationship duration) rides in the `env` path
+# `steady_state.jl` hands to `solve_transition_given_env_path!`; the separation
+# matrix is economic data seated on the `MarkovStage` — driver logic, never inside
+# a household stage.
 #
 # The effort cost is the inverted match-production function: new match capital
 # `Q = a·i^γ`-style, so to deliver gross investment `i` at investment efficiency `a`
 # costs `effort_cost(i; env) = env.R · (i / env.a)^{1/γ}` (convex for `γ ∈ (0,1)`,
-# exponent `1/γ > 1`). The reward `production(m) − effort_cost(m' − (1−δ)m)` is then
-# supermodular in `(m', m)`, so `CapitalInvestmentStage`'s divide-and-conquer monotone solve
-# is valid. Higher efficiency `a` lowers the cost — the engine of capital build-up.
+# exponent `1/γ > 1`). The reward `1{married}·production(m) − effort_cost(m' − (1−δ)m)`
+# is then supermodular in `(m', m)`. Higher efficiency `a` lowers the cost — the engine of
+# capital build-up.
 
 using HouseholdStages
 
@@ -111,16 +114,17 @@ end
 #----------------------------------------------------------------#
 
 """
-Build the Becker marriage-capital household block — `MarkovStage(:married |
-match_capital) ∘ CapitalInvestmentStage(:match_capital)`, two existing library stages, with
-`mean_match_capital`, `married_rate`, and `mean_surplus` moments attached.
+Build the Becker marriage-capital household block — `(ArgmaxStage(:match_capital) ∘
+TimeDiscountingStage) ∘ MarkovStage(:married | match_capital)`, existing library stages, with the
+`mean_match_capital`, `married_rate`, and `mean_surplus` moments attached `at_start`, so a forward
+cohort's duration-t entry distribution pairs them.
 
 The `:married` axis is `[1, 0]` (married, separated). The separation `MarkovStage`'s
-transition is a MATCH-CAPITAL-DEPENDENT dep closure `(; match_capital) -> T` with the
-separated state absorbing — `stay(m)` on the married→married entry, `1−stay(m)` on
-married→separated. No bespoke household stage; the duration-efficiency profile is
-threaded through `env` by the finite-horizon driver, and the retention probability
-is economic data fed to `MarkovStage`.
+transition is a MATCH-CAPITAL-DEPENDENT dep closure `(; match_capital) -> K` in
+`[after, before]` orientation with the separated state absorbing — `stay(m)` on the
+married→married entry, `1−stay(m)` on married→separated. No bespoke household stage;
+the duration-efficiency profile is threaded through `env` by the finite-horizon
+driver, and the retention probability is economic data fed to `MarkovStage`.
 """
 function marriage_household(p = marriage_params)
     layout = GriddedLayout(
@@ -128,24 +132,23 @@ function marriage_household(p = marriage_params)
         :married       => Discrete([1, 0]),          # 1 = married, 0 = separated
     )
 
-    invest = CapitalInvestmentStage(layout;
-        axis            = :match_capital,
-        β               = p.β,
-        depreciation    = p.δ,
-        production      = (m; env) -> env.R * m,
-        effort_cost     = (i; env) -> i <= 0 ? 0.0 : env.R * (i / env.a)^(1 / p.γ))
+    effort_cost(i; env) = i <= 0 ? 0.0 : env.R * (i / env.a)^(1 / p.γ)
+    invest = ArgmaxStage(layout; axis = :match_capital,
+        reward = (; before, after, married, env) -> (married == 1 ? env.R * before : 0.0) -
+            effort_cost(max(after - (1 - p.δ) * before, 0.0); env)) ∘
+        TimeDiscountingStage(layout; β = p.β)
 
-    # Match-capital-dependent retention as a 2×2 ROW-stochastic matrix per match
-    # value; separated is absorbing. `(; match_capital)` receives the :match_capital
-    # axis VALUE (see MarkovStage's dep-closure contract).
-    separation_T(m) = [retention_prob(m, p)  1 - retention_prob(m, p);
-                       0.0                    1.0]
+    # Match-capital-dependent retention as a 2×2 column-stochastic `[after, before]`
+    # matrix per match value; separated is absorbing. `(; match_capital)` receives the
+    # :match_capital axis VALUE (see MarkovStage's dep-closure contract).
+    separation_K(m) = [retention_prob(m, p)  0.0;
+                       1 - retention_prob(m, p)  1.0]
     separation = MarkovStage(layout; axis = :married,
-        transition_matrix = (; match_capital) -> separation_T(match_capital))
+        transition_matrix = (; match_capital) -> separation_K(match_capital))
 
     hh = invest ∘ separation
-    return define_moments!(hh;
-        mean_match_capital = at_end(integrand = (; married, match_capital) -> married == 1 ? match_capital : 0.0, reduce = sum),
-        married_rate       = at_end(integrand = (; married) -> married == 1 ? 1.0 : 0.0,                          reduce = sum),
-        mean_surplus       = at_end(integrand = (; married, match_capital, env) -> married == 1 ? env.R * match_capital : 0.0, reduce = sum))
+    return with_moments(hh;
+        mean_match_capital = at_start((; married, match_capital) -> married == 1 ? match_capital : 0.0),
+        married_rate       = at_start((; married) -> married == 1 ? 1.0 : 0.0),
+        mean_surplus       = at_start((; married, match_capital, env) -> married == 1 ? env.R * match_capital : 0.0))
 end

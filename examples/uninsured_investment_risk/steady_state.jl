@@ -19,21 +19,19 @@ using Printf
 """
 Solve the uninsured-investment-risk household at one capital-return half-spread
 `Δ` (mean μ_k held fixed) and return the stationary `(V, Λ)`, mean wealth, and
-risky-share summary. The wealth-weighted risky share is the aggregate fraction
-of wealth in risky capital; mean risky capital is `∫ θ*(x)·wealth dΛ`.
+risky-share summary. The weighted risky share is the population's mean share
+`∫ θ*(x) dΛ`; mean risky capital is `∫ θ*(x)·wealth dΛ`.
 """
 function investment_risk_solve(p = investment_risk_params; Δ = p.Δ)
     hh  = investment_risk_household(p; Δ)
     env = investment_risk_env(p)
     res = solve_steady_state_given_env!(hh, env)
-    m   = compute_moments(hh, res.Λ, env)
+    m   = res.moments
 
-    θ        = HouseholdStages.policy(investment_risk_stage(hh))   # θ*(x), shape (N_w, N_income)
-    w_vals   = getfield.(cell_array(end_layout(hh)), :wealth)
-    mass     = sum(res.Λ)
-    θ_grid   = sum(θ) / length(θ)                                  # grid-mean share (portfolio convention)
-    θ_wtd    = sum(θ .* res.Λ) / mass                              # wealth-weighted aggregate share
-    risky_K  = sum(θ .* w_vals .* res.Λ) / mass                   # mean risky capital ∫ θ·w dΛ
+    θ        = res.policies.risky_share                  # θ*(x), shape (N_w, N_income)
+    θ_grid   = sum(θ) / length(θ)                        # grid-mean share (portfolio convention)
+    θ_wtd    = m.risky_share_mass / m.savings_mass      # population-weighted mean share
+    risky_K  = m.risky_capital_mass / m.savings_mass    # mean risky capital ∫ θ·w dΛ
 
     return (; V = res.V, Λ = res.Λ, mean_wealth = m.mean_wealth, θ,
               θ_grid, θ_wtd, risky_K, mean_w = m.mean_wealth, history = res.history)

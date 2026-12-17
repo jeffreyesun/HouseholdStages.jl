@@ -82,15 +82,15 @@ const investment_risk_params = InvestmentRiskParams()
 #--------------------------#
 
 """
-Build the uninsured-investment-risk household block
-`IncomeShock ∘ Receipt ∘ ConsumptionSavings ∘ Investment`, with
-`mean_wealth = ∫ wealth dΛ` attached. Four existing stages, no bespoke
-household stage. The risky leg of the final `GaussianLoadingStage` is the
-agent's OWN-CAPITAL return — a truncated-Gaussian excess moment-matched to
-the mean-`μ_k`, half-spread-`Δ` two-point idiosyncratic draw — so `θ` is the
-share of saved wealth exposed to undiversifiable capital risk. Raising `Δ`
-(the excess sd, at `p_up = ½`) sharpens the precautionary tilt away from
-risky capital.
+Build the uninsured-investment-risk household block `IncomeShock ∘ Receipt ∘ ConsumptionSavings ∘
+Investment`, with `mean_wealth = ∫ wealth dΛ` attached and, on the investment leaf, the seated share
+θ* tabulated as the `risky_share` policy beside the moments `risky_share_mass = ∫ θ* dΛ`,
+`risky_capital_mass = ∫ θ*·wealth dΛ` and `savings_mass = ∫ dΛ`, each paired with the distribution
+entering the investment choice. Four existing stages, no bespoke household stage. The risky leg of the final
+`GaussianLoadingStage` is the agent's OWN-CAPITAL return — a truncated-Gaussian excess
+moment-matched to the mean-`μ_k`, half-spread-`Δ` two-point idiosyncratic draw — so `θ` is the
+share of saved wealth exposed to undiversifiable capital risk. Raising `Δ` (the excess sd, at
+`p_up = ½`) sharpens the precautionary tilt away from risky capital.
 """
 function investment_risk_household(p = investment_risk_params; Δ = p.Δ)
     layout = GriddedLayout(
@@ -98,12 +98,12 @@ function investment_risk_household(p = investment_risk_params; Δ = p.Δ)
         :income => Discrete(p.y_grid),
     )
 
-    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y)
+    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y')
     receipt = WealthChangeStage(layout;                                        # cash-on-hand x = a + w·y
         wealth_post = (; wealth, income, env) -> wealth + env.w * income)
     savings = ConsumptionSavingsStage(layout;
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)))
+        utility = (; c) -> u_crra(c, Val(p.σ)))
     # Own-capital investment: share θ of saved wealth in risky capital; the rest
     # earns R_f safe. The Gaussian excess moments match the two-point draw
     # {μ_k − Δ w.p. p_up, μ_k + Δ w.p. 1 − p_up} — general (asymmetric-
@@ -112,14 +112,15 @@ function investment_risk_household(p = investment_risk_params; Δ = p.Δ)
     σx = 2Δ * sqrt(p.p_up * (1 - p.p_up))
     investment = GaussianLoadingStage(layout;                                     # defaults: (; axis = :wealth, loading_bounds = (0.0, 1.0), cost)
         anchor = p.R_f, increment_mean = μx, increment_sd = σx)
+    investment = with_moments(investment;
+        risky_share        = policy((; cell) -> cell.θstar),
+        risky_share_mass   = at_start((; cell) -> cell.θstar),
+        risky_capital_mass = at_start((; cell, wealth) -> cell.θstar * wealth),
+        savings_mass       = at_start(1.0),
+        mean_wealth        = at_end(:wealth))
 
-    hh = shock ∘ receipt ∘ savings ∘ investment
-    return define_moments!(hh; mean_wealth = at_end(integrand = :wealth, reduce = sum))
+    return shock ∘ receipt ∘ savings ∘ investment
 end
-
-"The `GaussianLoadingStage` leaf (the last seated stage) — its seated `policy` is the
-risky-capital share θ*(x). Same `stages[end]` access the portfolio example uses."
-investment_risk_stage(hh) = hh.buffer.stages[end]
 
 
 # Exogenous environment (plain function, no AbstractBlock) #

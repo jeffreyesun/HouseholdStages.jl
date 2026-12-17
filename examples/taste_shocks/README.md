@@ -22,8 +22,8 @@ TasteShock ∘ IncomeShock ∘ IncomeReceipt ∘ UtilityStage(taste) ∘ Consump
 | `ConsumptionSavingsStage` | `ConsumptionSavingsStage` | Choose next wealth; budget `c = a_in − a_end`, CRRA. |
 
 The taste enters as an **additive** flow-value shifter (the value of being in the
-taste state). A multiplicative twist on consumption felicity would instead pass
-`utility_axes = (:taste,)` into `ConsumptionSavingsStage`; the additive form is
+taste state). A multiplicative twist on consumption felicity would instead declare
+`taste` as a keyword of the `ConsumptionSavingsStage` utility closure; the additive form is
 the clean composable demonstration of an exogenous taste process moving V.
 
 ## Outer loop

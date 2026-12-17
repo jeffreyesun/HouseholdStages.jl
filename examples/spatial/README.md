@@ -10,8 +10,8 @@ Exercises:
   the migration stage.
 - **Per-location moments via integrand dep closures** that declare
   the `location` axis (`(; location, wealth) -> …`).
-- A two-dimensional outer-loop market clearing on
-  `(K_home, K_abroad)`.
+- Outer-loop market clearing on the capital and labour at each
+  location, `(K_home, K_abroad, L_home, L_abroad)`.
 
 ## The chain
 
@@ -48,6 +48,12 @@ function spatial_household(p = params)
         end,
         axis = :wealth,
     )
+    receipt = with_moments(receipt;
+        K_home   = at_start((; location, wealth) -> location == :home   ? wealth : 0.0),
+        K_abroad = at_start((; location, wealth) -> location == :abroad ? wealth : 0.0),
+        L_home   = at_start((; location, income) -> location == :home   ? income : 0.0),
+        L_abroad = at_start((; location, income) -> location == :abroad ? income : 0.0),
+    )
     savings = ConsumptionSavingsStage(layout;
         β               = p.β,
         utility         = (cell, c; env) -> u_crra(c, Val(p.σ)),
@@ -55,15 +61,9 @@ function spatial_household(p = params)
     )
 
     hh = shock ∘ move ∘ receipt ∘ savings
-    return define_moments!(hh;
-        K_home     = at_end(integrand = (; location, wealth) -> location == :home   ? wealth : 0.0,
-                            reduce = sum),
-        K_abroad   = at_end(integrand = (; location, wealth) -> location == :abroad ? wealth : 0.0,
-                            reduce = sum),
-        pop_home   = at_end(integrand = (; location) -> location == :home   ? 1.0 : 0.0,
-                            reduce = sum),
-        pop_abroad = at_end(integrand = (; location) -> location == :abroad ? 1.0 : 0.0,
-                            reduce = sum),
+    return moments_at_end(hh;
+        pop_home   = (; location) -> location == :home   ? 1.0 : 0.0,
+        pop_abroad = (; location) -> location == :abroad ? 1.0 : 0.0,
     )
 end
 ```
@@ -73,17 +73,18 @@ end
 ```julia
 MigrationStage(layout;
     axis           = :location,
-    migration_cost = [0.0 0.5; 0.5 0.0],   # (n_loc, n_loc), origin → destination
+    migration_cost = [0.0 0.5; 0.5 0.0],   # (n_dest, n_origin)
     ε              = 5.0,                   # Gumbel scale (or FromEnv(:key))
 )
 ```
 
-`migration_cost[i, j]` is the cost of moving from location `i` to
-`j` (diagonal is zero — staying put is free). `ε` is the Gumbel
+`migration_cost[j, i]` is the cost of moving from location `i` to
+`j` — destination by origin, the orientation every user-facing matrix here
+carries (diagonal is zero — staying put is free). `ε` is the Gumbel
 taste-shock scale; the kernel computes
 
 ```
-π(j | i, s) ∝ exp((-C[i, j] + V_end[j, s]) / ε)
+π(j | i, s) ∝ exp((-C[j, i] + V_end[j, s]) / ε)
 ```
 
 and backward yields the log-sum-exp value at each cell. The cost
@@ -95,36 +96,41 @@ the cost; shape is checked at construction; the cost matrix flows through
 
 ## Per-location moments via integrand closures
 
-`define_moments!` supports integrand dep closures that
+`at_start` and `at_end` accept integrand dep closures that
 declare the axes they read — which is how per-location capital is computed
 without a dedicated "per-axis" moment-spec kwarg:
 
 ```julia
-K_home = at_end(
-    integrand = (; location, wealth) -> location == :home ? wealth : 0.0,
-    reduce    = sum,
-)
+K_home = at_start((; location, wealth) -> location == :home ? wealth : 0.0)
 ```
 
-Four moments total: `K_home`, `K_abroad`, `pop_home`, `pop_abroad`.
+Capital and labour are paired with the distribution entering the receipt:
+the wealth that earns `r_home` is the wealth held at home after this
+period's move, and the labour `w_home` pays is the efficiency units `income`
+located there.
+
+Six moments total: `K_home`, `K_abroad`, `L_home`, `L_abroad`, `pop_home`,
+`pop_abroad`.
 
 ## Outer loop
 
-Damped Picard on the pair `(K_home, K_abroad)`:
+Damped Picard on the factors at each location:
 
 ```julia
-pr = spatial_prices(K_home, K_abroad, p)
-env = (; K_home, K_abroad,
+pr = spatial_prices(K_home, K_abroad, L_home, L_abroad, p)
+env = (; K_home, K_abroad, L_home, L_abroad,
          pr.r_home, pr.w_home, pr.r_abroad, pr.w_abroad)
 res = solve_steady_state_given_env!(hh, env; V_init = V, Λ_init = Λ)
-m   = compute_moments(hh, res.Λ, env)
+m   = res.moments
 
 K_home   = (1 - d) * K_home   + d * m.K_home
 K_abroad = (1 - d) * K_abroad + d * m.K_abroad
+L_home   = (1 - d) * L_home   + d * m.L_home
+L_abroad = (1 - d) * L_abroad + d * m.L_abroad
 ```
 
-The library handles the per-pair inner work; the consumer rolls the
-2-D damped Picard.
+The library handles the inner work at each guess; the consumer rolls the
+damped Picard.
 
 ## Calibration
 
@@ -147,19 +153,20 @@ symmetric regime for simplicity.
 ## Result
 
 ```
-K_home    = K_abroad     = 2.8305
-K_total                  = 5.6610
+K_home    = K_abroad     = 2.8294
+K_total                  = 5.6588
+L_home    = L_abroad     = 0.5000
 pop_home  = pop_abroad   = 0.5000
 r_home / r_abroad         = 3.87 %
-w_home / w_abroad         = 1.1946
+w_home / w_abroad         = 1.1944
 ```
 
 in 3 outer iterations (`damping = 0.1`, `tol = 0.25`).
 
 The total capital `K_home + K_abroad = 5.66` is slightly below the
-single-location Aiyagari `K = 5.69` at this calibration. Each
-location has `L_each = L / 2 = 0.5`; symmetric productivity means
-each market clears like a half-population Aiyagari, but
+single-location Aiyagari `K = 5.69` at this calibration. Symmetric
+productivity puts half the labour, `0.5`, in each location, so each
+market clears like a half-population Aiyagari, but
 migration-induced mass mixing each period keeps the ergodic wealth
 distribution slightly less concentrated near the borrowing
 constraint than the single-location problem.
@@ -176,5 +183,5 @@ chain solve on a 400 × 3 × 2 state space).
 ## Files
 
 - `model.jl` — params, layout (3 axes), the four-stage chain, prices.
-- `steady_state.jl` — outer damped Picard on `(K_home, K_abroad)`.
+- `steady_state.jl` — outer damped Picard on `(K_home, K_abroad, L_home, L_abroad)`.
 - `../notebooks/spatial.jl` — Pluto-style four-section walkthrough.

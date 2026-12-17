@@ -1,13 +1,13 @@
 # Lumpy / non-convex investment (Khan–Thomas 2008)
 
-A firm is an **agent block** under the §6 household↔firm dictionary. This example reads
+A firm is an **agent block**, read through the firm readings in `STAGES.md`. This example reads
 the (S,s) durable-adjustment shape on the capital axis:
 
 | Household reading | Firm reading | Stage |
 |---|---|---|
 | wealth `b` | capital `k` | the operative (discrete) level axis |
 | income shock | productivity shock `z` | `MarkovStage(:z)` |
-| (S,s) durable purchase | **lumpy / fixed-cost investment** | keep/adjust `ArgmaxStage` (§5(i)) |
+| (S,s) durable purchase | **lumpy / fixed-cost investment** | keep/adjust `ArgmaxStage` |
 | transaction / menu cost | fixed adjustment cost `F` | the off-diagonal of the reward matrix |
 
 A fixed cost of *changing the capital level* makes investment **lumpy**: a firm sits in
@@ -39,8 +39,8 @@ Two load-bearing decompositions:
 
 - **The (S,s) reward is a plain `(after, before)` matrix.** `M[k', k] = −F·1{k' ≠ k}`:
   keeping the level (the diagonal) is free, jumping to any other level pays `F`. A plain
-  `Matrix` is the normal `ArgmaxStage` reward parameterization (the same role
-  `to_matrix_source` plays for `ConsumptionSavingsStage`/`BuyHomeStage`). The fixed cost
+  `Matrix` is the normal `ArgmaxStage` reward parameterization — an `[after, before]`
+  face passed directly. The fixed cost
   makes the reward non-supermodular (a monotone solve would not apply; the argmax is
   brute). The capital axis is **discrete** so "keep" (`k' = k`) is an exact
   grid point.

@@ -6,18 +6,20 @@ earnings availability differ by phase.
 
 ## Household block (existing stages only)
 
-    Household block = CapitalInvestmentStage(:h)
+    Household block = ArgmaxStage(:h) ∘ TimeDiscountingStage
 
-A single library stage — identical to `examples/human_capital`. From human capital
-`h` the agent picks next stock `h'`, paying a convex effort cost on gross
+Two library stages composed — identical to `examples/human_capital`. From human capital
+`h` the agent picks next stock `h'`, with pairwise reward `earn·h − effort_cost(h' − (1−δ)h; env)`
+paying a convex effort cost on gross
 investment `i = h' − (1−δ)h` and earning a flow `earn·h`. There is **no bespoke
 household stage** and no new primitive.
 
 ## What is driver logic (allowed, expected)
 
-The Manuelli–Seshadri content lives entirely in the **finite-horizon driver** that
-threads a phase-specific `env` through the backward/forward sweep
-(`env_at_age(t)` in `model.jl`):
+The Manuelli–Seshadri content lives entirely in the **finite-horizon driver**: the
+phase-specific `env` schedule (`env_at_age(t)` in `model.jl`), run through the
+exported transition-path solver `solve_transition_given_env_path!`, which does the
+backward induction and the forward cohort sweep:
 
 - **Schooling phase** (ages `1 … T_school`): no labour earnings (`earn = 0`), high
   learning ability `a_school`, cheap production price. With no opportunity cost of
@@ -51,7 +53,7 @@ depreciation eventually dominating — a hump peaking just past the end of schoo
 
 ## Reuse for the rest of the child-HC / multi-phase family
 
-This block — `CapitalInvestmentStage(:h)` driven by a phase schedule — is the **same**
+This block — `ArgmaxStage(:h) ∘ TimeDiscountingStage` driven by a phase schedule — is the **same**
 household block needed for the neighbouring literature, differing only in the
 length/shape of the `env_at(t)` schedule and (for Daruich) an extra budget term:
 

@@ -97,7 +97,7 @@ function tombe_zhu_household(p = params)
 
     migrate = MigrationStage(layout;
         axis           = :rs,
-        migration_cost = rs_cost_matrix(p),
+        migration_cost = rs_cost_matrix(p)',
         ε              = p.ε)
     receipt = WealthChangeStage(layout;                          # defaults: (; axis = :wealth)
         wealth_post = function (; rs, wealth, env)
@@ -106,17 +106,17 @@ function tombe_zhu_household(p = params)
         end)
     savings = ConsumptionSavingsStage(layout;
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)))
+        utility = (; c) -> u_crra(c, Val(p.σ)))
 
     hh = migrate ∘ receipt ∘ savings
 
     at_cell(cell) = (; rs) -> rs == cell ? 1.0 : 0.0
-    return define_moments!(hh;
-        K_supplied = at_end(integrand = :wealth, reduce = sum),
-        pop_coast_ag  = at_end(integrand = at_cell((:coast, :ag)),     reduce = sum),
-        pop_coast_mfg = at_end(integrand = at_cell((:coast, :mfg)),    reduce = sum),
-        pop_int_ag    = at_end(integrand = at_cell((:interior, :ag)),  reduce = sum),
-        pop_int_mfg   = at_end(integrand = at_cell((:interior, :mfg)), reduce = sum),
+    return moments_at_end(hh;
+        K_supplied = :wealth,
+        pop_coast_ag  = at_cell((:coast, :ag)),
+        pop_coast_mfg = at_cell((:coast, :mfg)),
+        pop_int_ag    = at_cell((:interior, :ag)),
+        pop_int_mfg   = at_cell((:interior, :mfg)),
     )
 end
 

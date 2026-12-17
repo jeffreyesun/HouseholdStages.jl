@@ -108,7 +108,7 @@ Build the diagnostic-expectations household block. The income transition is
 distorted OFFLINE by `diagnostic_tilt(P_true, θ)` into a CONSTANT matrix,
 then handed to a plain `MarkovStage`:
 
-    MarkovStage(:income; transition_matrix = T_diag) ∘ IncomeStage ∘ ConsumptionSavingsStage.
+    MarkovStage(:income; transition_matrix = T_diag') ∘ IncomeStage ∘ ConsumptionSavingsStage.
 
 `θ = 0` recovers rational expectations (same block, untilted matrix). The
 attached moment is `A_mean = ∫ wealth dΛ`.
@@ -121,19 +121,16 @@ function diagnostic_household(p = diagnostic_params; θ = p.θ)
         :income => Discrete(p.y_grid),
     )
 
-    shock   = MarkovStage(layout; axis = :income, transition_matrix = T_diag)
-    receipt = IncomeStage(layout;
-        wealth_post = (; wealth, income, env) -> (1 + env.r) * wealth + env.w * income,
-    )
+    shock   = MarkovStage(layout; axis = :income, transition_matrix = T_diag')
+    receipt = IncomeStage(layout)
     savings = ConsumptionSavingsStage(layout;
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)),
+        utility = (; c) -> u_crra(c, Val(p.σ)),
     )
 
     hh = shock ∘ receipt ∘ savings
-    return define_moments!(hh;
-        A_mean = at_end(integrand = :wealth, reduce = sum),
-    )
+    return moments_at_end(hh;
+        A_mean = :wealth)
 end
 
 "Env for the fixed-r partial-equilibrium experiment: return `r`, wage `w`."

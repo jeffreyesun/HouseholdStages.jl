@@ -13,28 +13,36 @@
 """
 Every array reachable from `x` through the relocation graph, in visit order.
 """
-function reachable_arrays(x)
+function reachable_arrays(x; scalars::Bool = false)
     out  = Any[]
     seen = Base.IdSet{Any}()
-    _walk!(out, seen, x)
+    _walk!(out, seen, x, scalars)
     return out
 end
 
-function _walk!(out, seen, x)
+# With `scalars`, every `AbstractFloat` scalar is collected too and isbits structs are walked into,
+# so a stored `Float64` discount factor or kernel parameter is visible to an eltype check.
+function _walk!(out, seen, x, scalars::Bool)
     (x isa Function || x isa Type || x isa Symbol) && return out
     x isa AbstractLayout && return out
     x isa AbstractStageSpec && return out
-    isbitstype(typeof(x)) && return out
-    x in seen && return out
-    push!(seen, x)
+    x isa HouseholdStages.Field && (foreach(v -> _walk!(out, seen, v, scalars), (x.source, x.data, x.grids)); return out)
+    if isbitstype(typeof(x))
+        scalars || return out
+        x isa AbstractFloat && (push!(out, x); return out)
+        x isa Number && return out
+    else
+        x in seen && return out
+        push!(seen, x)
+    end
     if x isa AbstractArray
         push!(out, x)
     elseif x isa Base.RefValue
-        _walk!(out, seen, x[])
+        _walk!(out, seen, x[], scalars)
     elseif x isa Union{Tuple, NamedTuple}
-        for v in x; _walk!(out, seen, v); end
+        for v in x; _walk!(out, seen, v, scalars); end
     elseif isstructtype(typeof(x))
-        for i in 1:nfields(x); _walk!(out, seen, getfield(x, i)); end
+        for i in 1:nfields(x); _walk!(out, seen, getfield(x, i), scalars); end
     end
     return out
 end

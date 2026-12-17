@@ -34,9 +34,10 @@
 #                 utility u(c), with the LIQUID constraint W' ≥ a (so liquid = W' − a ≥ 0) baked into
 #                 the reward by masking W' < a to −Inf. β here.
 #
-# Why a utility cost. The deposit cost χ(d) depends on both endpoints — the chosen a' and the OLD
+# Why a utility cost. The deposit cost χ(d) depends on both endpoints — the chosen a' and the
 # (post-return) a. In Route A′ the rebalance OVERWRITES the illiquid axis with a', so by the time a
-# downstream resource debit would run, the old a is gone. Charging χ as a UTILITY cost inside the
+# downstream resource debit would run, the pre-deposit value of a is already gone. Charging χ as a
+# UTILITY cost inside the
 # rebalance reward M[a', a] sidesteps this: the reward sees both a' (after) and a (before) in one
 # matrix, so no overwrite issue arises. Making χ a RESOURCE cost (debit W by χ) would reintroduce the
 # small overwrite that the auxiliary-axis route exists to handle; we accept the utility-cost reading
@@ -94,7 +95,7 @@ function two_asset_pv_household(p = TwoAssetPvParams())
 
     χ(d) = p.κ * d^2
 
-    shock = MarkovStage(layout; axis = :income, transition_matrix = p.P_y)
+    shock = MarkovStage(layout; axis = :income, transition_matrix = p.P_y')
 
     # Returns. W picks up gross receipts on BOTH stocks plus labour income; reads the OLD a, so it
     # runs time-before the illiquid-return update.
@@ -113,42 +114,34 @@ function two_asset_pv_household(p = TwoAssetPvParams())
     # constraint W' ≥ a (liquid = W' − a ≥ 0) masking W' < a as −Inf. The reward depends on illiquid.
     # Discount is its own composed stage (end-goal §1): the argmax solves `max(reward + V_end)`, the
     # `TimeDiscountingStage` supplies `β·V_end` first in the backward sweep (`∘` is time-ordered).
-    consume = ArgmaxStage(layout; axis = :wealth, reward = _PvConsumeReward(Wgrid, p)) ∘
+    consume = ArgmaxStage(layout; axis = :wealth, reward = _pv_consume_reward(Wgrid, p)) ∘
               TimeDiscountingStage(layout; β = p.β)
 
     hh = shock ∘ returnsW ∘ returnsA ∘ rebalance ∘ consume
-    return define_moments!(hh;
-        mean_liquid   = at_end(integrand = (; wealth, illiquid) -> wealth - illiquid, reduce = sum),
-        mean_illiquid = at_end(integrand = :illiquid, reduce = sum))
+    return moments_at_end(hh;
+        mean_liquid   = (; wealth, illiquid) -> wealth - illiquid,
+        mean_illiquid = :illiquid)
 end
 
 """
-Reward source for the Route A′ consumption choice — a `ArgmaxStage` on `:wealth`. Builds
-the `(after, before)` face `U[W', W] = u(max(W − W', ε))` over the portfolio grid, feasible iff the
-liquid constraint `W' ≥ a` (liquid `= W' − a ≥ 0`) AND `W' ≤ W` hold (else `−Inf`). The `W'=W`
-boundary is the subsistence-`ε` fallback. The liquid mask makes `a` (illiquid) a field dep, so `U` is
-full along the illiquid axis. Mirrors `_CSReward` in consumption_savings.jl, plus the liquid mask.
+Reward source for the Route A′ consumption choice — an `ArgmaxStage` on `:wealth`. Builds, at each
+illiquid level `a`, the `(after, before)` face `U[W', W] = u(max(W − W', ε))` over the portfolio
+grid, feasible iff the liquid constraint `W' ≥ a` (liquid `= W' − a ≥ 0`) AND `W' ≤ W` hold (else
+`−Inf`). The `W'=W` boundary is the subsistence-`ε` fallback. The liquid mask makes `a` (illiquid) a
+field dep, so `U` is full along the illiquid axis; the dep closure declares it as `(; illiquid)`.
 """
-struct _PvConsumeReward{T}
-    Wgrid :: Vector{T}
-    p     :: TwoAssetPvParams
-end
-_PvConsumeReward(Wgrid::AbstractVector, p) = _PvConsumeReward{eltype(Wgrid)}(collect(Wgrid), p)
-
-# `a` (illiquid) is a dep: the liquid-constraint mask W' ≥ a depends on it.
-HouseholdStages.declared_deps(::_PvConsumeReward, layout::GriddedLayout) =
-    (:illiquid in axisnames(layout)) ? (:illiquid,) : ()
-
-function HouseholdStages.evaluate(r::_PvConsumeReward, combo, env)
-    g = r.Wgrid; n = length(g); a = combo.illiquid; ε = r.p.ε
-    M = fill(-Inf, n, n)
-    @inbounds for before in 1:n, after in 1:n
-        # Feasible iff liquid = W'−a ≥ 0 AND W' ≤ W. Consumption c = W − W' is floored at the
-        # subsistence ε, so the boundary W'=W (zero saving) is a finite fallback — the constrained
-        # grid bottom keeps a feasible action (required by the upstream rebalance ArgmaxStage).
-        if g[after] >= a && g[after] <= g[before]
-            M[after, before] = u_crra(max(g[before] - g[after], ε), Val(r.p.σ))
+function _pv_consume_reward(Wgrid::AbstractVector, p)
+    g = collect(Wgrid); n = length(g); ε = p.ε
+    return (; illiquid) -> begin
+        M = fill(-Inf, n, n)
+        @inbounds for before in 1:n, after in 1:n
+            # Feasible iff liquid = W'−a ≥ 0 AND W' ≤ W. Consumption c = W − W' is floored at the
+            # subsistence ε, so the boundary W'=W (zero saving) is a finite fallback — the constrained
+            # grid bottom keeps a feasible action (required by the upstream rebalance ArgmaxStage).
+            if g[after] >= illiquid && g[after] <= g[before]
+                M[after, before] = u_crra(max(g[before] - g[after], ε), Val(p.σ))
+            end
         end
+        M
     end
-    return M
 end

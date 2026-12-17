@@ -81,7 +81,7 @@ or the lowest cells become infeasible-to-sustain traps.
 """
 function borrowing_constraint_asset_grid(a_min::Real, p = borrowing_constraint_params)
     neg = collect(range(a_min, 0.0; length = p.N_neg + 1))[1:end-1]       # [a_min, 0)
-    pos = GriddedContinuous(0.0, p.a_max, p.N_pos; spacing = :log).grid    # [0, a_max]
+    pos = collect(axisvalues(GriddedContinuous(0.0, p.a_max, p.N_pos; spacing = :log)))   # [0, a_max]
     return GriddedContinuous(vcat(neg, pos))
 end
 
@@ -100,26 +100,22 @@ function borrowing_constraint_household(a_min::Real, p = borrowing_constraint_pa
     grid   = borrowing_constraint_asset_grid(a_min, p)
     layout = GriddedLayout(:wealth => grid, :income => Discrete(p.y_grid))
 
-    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y)
-    receipt = IncomeStage(layout;
-        wealth_post = (; wealth, income, env) -> (1 + env.r) * wealth + env.w * income,
-        axis        = :wealth,
-    )
+    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y')
+    receipt = IncomeStage(layout)
     savings = ConsumptionSavingsStage(layout;
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)),
+        utility = (; c) -> u_crra(c, Val(p.σ)),
         axis    = :wealth,
     )
 
-    floor_a = grid.grid[1]
-    step    = grid.grid[2] - grid.grid[1]
+    wealth_axis = axisvalues(grid)
+    floor_a = first(wealth_axis)
+    step    = wealth_axis[2] - wealth_axis[1]
     hh = shock ∘ receipt ∘ savings
-    return define_moments!(hh;
-        A_mean           = at_end(integrand = :wealth, reduce = sum),
-        frac_borrowing   = at_end(integrand = (; wealth) -> wealth < 0.0 ? 1.0 : 0.0, reduce = sum),
-        frac_constrained = at_end(integrand = (; wealth) -> wealth <= floor_a + step + 1e-9 ? 1.0 : 0.0,
-                                  reduce = sum),
-    )
+    return moments_at_end(hh;
+        A_mean           = :wealth,
+        frac_borrowing   = (; wealth) -> wealth < 0.0 ? 1.0 : 0.0,
+        frac_constrained = (; wealth) -> wealth <= floor_a + step + 1e-9 ? 1.0 : 0.0)
 end
 
 

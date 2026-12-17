@@ -2,15 +2,15 @@
 # Lumpy / (S,s) labor adjustment (Cooper–Haltiwanger–Willis 2007) #
 ################################################################
 #
-# Household↔firm dictionary used here (§6 of EXAMPLES.md):
+# Household↔firm dictionary used here (firm readings in STAGES.md):
 #   wealth `b`        ↔ employment level `n`            (the operative axis)
 #   income shock      ↔ productivity shock `z`          (MarkovStage)
-#   (S,s) durable buy ↔ lumpy / fixed-cost hiring-firing (keep/adjust ArgmaxStage, §5(i))
+#   (S,s) durable buy ↔ lumpy / fixed-cost hiring-firing (keep/adjust ArgmaxStage)
 #
 # A FIXED cost of changing the employment level makes labor adjustment LUMPY: a firm sits in
 # an inaction band and re-tunes its workforce only when productivity has drifted far enough to
 # justify paying the cost. So hiring/firing is bursty and most firms sit still in any period.
-# This is the §5(i) keep-vs-adjust shape — the SAME object as the (S,s) durable in
+# This is the keep-vs-adjust shape — the SAME object as the (S,s) durable in
 # `examples/durable_housing` and the lumpy capital in `examples/lumpy_investment`, read on the
 # LABOR axis. The within-period firm block is EXISTING library stages, in time order, with NO
 # bespoke stage:
@@ -108,7 +108,9 @@ n_star(z, p = lumpy_labor_params) = (p.θ * z / p.w)^(1 / (1 - p.θ))
 """
 Build the lumpy-labor firm block
 `MarkovStage(:z) ∘ UtilityStage(z·n^θ − w·n) ∘ ArgmaxStage(:n; (S,s) reward) ∘ TimeDiscountingStage(β)`,
-with mean employment, mean profit, and mean productivity attached. The employment axis is
+with mean employment, mean profit, mean productivity, the employment and productivity marginals,
+employment by productivity, and the adjustment frequency (`adjust_prob`, the share of the post-shock
+population whose seated landing differs from its current level) attached. The employment axis is
 DISCRETE so "keep" (n' = n) is an exact grid point. Four existing stages, no bespoke firm stage.
 """
 function lumpy_labor_firm(p = lumpy_labor_params)
@@ -121,7 +123,7 @@ function lumpy_labor_firm(p = lumpy_labor_params)
         :z => Discrete(z_grid),
     )
 
-    shock  = MarkovStage(layout; axis = :z, transition_matrix = P_z)
+    shock  = MarkovStage(layout; axis = :z, transition_matrix = P_z')
     # Flow profit: revenue z·n^θ (decreasing returns, θ<1) NET of the per-period wage bill w·n.
     # Reads BOTH axes (n and z); the adjustment ArgmaxStage's reward sees only the (n', n) pair, so
     # the z-dependence MUST live in a separate UtilityStage — as in `examples/lumpy_investment`.
@@ -135,14 +137,18 @@ function lumpy_labor_firm(p = lumpy_labor_params)
     # cost makes M non-supermodular, so the brute ArgmaxStage (not ContinuousArgmaxStage) is the
     # right primitive.
     M = [jn == in ? 0.0 : -p.F for jn in 1:p.N_n, in in 1:p.N_n]        # M[after, before]
-    adjust = ArgmaxStage(layout; reward = M, axis = :n) ∘
+    adjust = with_moments(ArgmaxStage(layout; reward = M, axis = :n);
+                          adjust_prob = at_start((; n, n_next) -> n_next != n ? 1.0 : 0.0)) ∘
              TimeDiscountingStage(layout; β = 1 / (1 + p.r))
 
     firm = shock ∘ profit ∘ adjust
-    return define_moments!(firm;
-        mean_n      = at_end(integrand = :n, reduce = sum),
-        mean_profit = at_end(integrand = (; n, z) -> z * n^p.θ - p.w * n, reduce = sum),
-        mean_z      = at_end(integrand = :z, reduce = sum))
+    return with_moments(firm;
+        mean_n      = at_end(:n),
+        mean_profit = at_end((; n, z) -> z * n^p.θ - p.w * n),
+        mean_z      = at_end(:z),
+        n_marg      = at_end(1.0; by = :n),
+        z_marg      = at_end(1.0; by = :z),
+        n_by_z      = at_end(:n; by = :z))
 end
 
 

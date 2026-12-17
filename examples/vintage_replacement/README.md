@@ -5,12 +5,12 @@ of **vintage** `v` whose quality decays stochastically each period
 (obsolescence). Every period the agent chooses **keep** (let the vintage drift
 down) or **adopt** (pay a fixed cost `F` and reset the vintage to the newest
 level). Adopting pays off only once the vintage has decayed far enough that the
-output gain net of the cost turns positive — the §5(i) **regenerative optimal
+output gain net of the cost turns positive — the **regenerative optimal
 stopping** structure of **Rust (1987)** bus-engine replacement and
 Cooper–Haltiwanger capital replacement, embedded here in an income-fluctuations
 consumption-savings household.
 
-As with every §5 example, the entire within-period block is a `∘`-composition of
+As with every example, the entire within-period block is a `∘`-composition of
 **existing library stages** — no bespoke stage.
 
 ## The coupling, and why the auxiliary-choice-axis pattern is needed
@@ -53,11 +53,10 @@ Structurally this is the same kernel-choice sandwich as `habit`
 (`Choose ∘ {axis transforms reading the choice} ∘ ForgetfulSum`), applied to a
 stopping problem rather than a smooth habit.
 
-Moments attached (`define_moments!`): `mean_vintage = ∫ v dΛ` and `top_share =
-∫ 1{v = v_top} dΛ`. The per-period **adoption rate** is not a moment of the
-end-of-period distribution (the `:adopt_choice` axis is collapsed by `Forget`),
-so the driver reads it off the `Choose` policy weighted by the distribution
-*entering* the choice.
+Moments attached to the block: `mean_vintage = ∫ v dΛ` and `top_share =
+∫ 1{v = v_top} dΛ` on the end-of-period measure. The per-period **adoption
+rate** is an `at_start` moment on `SetVintage`: the mass entering the period on
+the adopt choice, before `Forget` collapses the choice axis.
 
 ## The (S,s)-style replacement policy
 

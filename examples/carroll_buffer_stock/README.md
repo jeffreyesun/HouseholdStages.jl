@@ -1,7 +1,7 @@
 # Carroll (1997) buffer-stock saving
 
 Impatient consumers with **permanent** (unit-root) and **transitory** income
-shocks accumulate a target buffer stock. Catalog §0 ◐: the unit-root permanent
+shocks accumulate a target buffer stock. The unit-root permanent
 component is not a stationary `MarkovStage` on a fixed grid — Carroll's
 **normalization by permanent income** is what makes it expressible.
 
@@ -41,5 +41,5 @@ julia --startup-file=no --project=. examples/carroll_buffer_stock/steady_state.j
 ```
 
 Solves to a stationary normalized distribution: `mass(Λ) = 1.0`, mean normalized
-cash-on-hand `m ≈ 1.50` (the buffer-stock target), ~333 VFI iters. `mass = 1.0`
+cash-on-hand `m ≈ 2.51` (the buffer-stock target), ~333 VFI iters. `mass = 1.0`
 confirms the reweight hit V but not Λ.

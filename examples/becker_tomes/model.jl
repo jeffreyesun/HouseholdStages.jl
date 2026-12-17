@@ -101,21 +101,21 @@ end
 Build the Becker–Tomes dynasty block via the auxiliary-choice-axis pattern
 (existing stages only, NO bespoke stage). One generation is one period; the chosen
 `(b', h')` seeds the next generation as `(b, h)`, so the block is a self-map solved
-as a stationary problem. `mean_wealth`, `mean_h` moments attached.
+as a stationary problem. `mean_wealth`, `mean_h` and `mass` moments attached, unnormalised.
 """
 function becker_tomes_household(p = becker_tomes_params)
     hgrid = collect(range(p.h_min, p.h_max; length = p.N_h))
     axes_base = (:wealth => GriddedContinuous(0.0, p.b_max, p.N_b; spacing = :log),
                  :h      => GriddedContinuous(hgrid))
-    block = GriddedLayout(axes_base..., :hc => Discrete([1]))             # singleton aux
+    layout = GriddedLayout(axes_base..., :hc => Discrete([1]))             # singleton aux
     full  = GriddedLayout(axes_base..., :hc => Discrete(collect(1:p.N_h)))
 
     # Parent earns from its own human capital.
-    earn = IncomeStage(block; axis = :wealth, income_axis = :h)           # b ↦ (1+r)b + w·h
+    earn = IncomeStage(layout; axis = :wealth, income_axis = :h)           # b ↦ (1+r)b + w·h
 
     # Choose the child's HC h' onto the auxiliary axis (benefit via continuation,
     # cost via downstream debit).
-    choose = ArgmaxStage(block, full; axis = :hc, reward = zeros(p.N_h, 1))
+    choose = ArgmaxStage(layout, full; axis = :hc, reward = zeros(p.N_h, 1))
 
     # Debit the child-HC production cost from wealth.
     debit = WealthChangeStage(full; axis = :wealth,
@@ -128,15 +128,16 @@ function becker_tomes_household(p = becker_tomes_params)
     forget = ForgetfulSumStage(full; axis = :hc)
 
     # Fertility: scale the dynasty's mass (one child per parent ⇒ identity).
-    reproduce = ReproductionStage(block; s = p.fertility)
+    reproduce = ReproductionStage(layout; s = p.fertility)
 
     # Consume and bequeath: c chosen, bequest b' = wealth − c. β = altruism; the
     # continuation is the child's dynastic value.
-    consume = ConsumptionSavingsStage(block; β = p.α, axis = :wealth,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)))
+    consume = ConsumptionSavingsStage(layout; β = p.α, axis = :wealth,
+        utility = (; c) -> u_crra(c, Val(p.σ)))
 
     hh = earn ∘ choose ∘ debit ∘ commit ∘ forget ∘ reproduce ∘ consume
-    return define_moments!(hh;
-        mean_wealth = at_end(integrand = :wealth, reduce = sum),
-        mean_h      = at_end(integrand = :h,      reduce = sum))
+    return moments_at_end(hh;
+        mean_wealth = :wealth,
+        mean_h      = :h,
+        mass        = 1.0)
 end

@@ -4,11 +4,11 @@
 
 # A firm holding capital `k` and an idiosyncratic profitability state `z`,
 # investing subject to a CONVEX adjustment cost (the convex component of
-# Cooper–Haltiwanger 2006). The point of this §1 example: the within-period
+# Cooper–Haltiwanger 2006). The point of this example: the within-period
 # firm block is EXISTING library stages, in time order, with NO bespoke stage —
 #
 #     ProfitShock ∘ Profit ∘ Invest
-#   = MarkovStage(:z) ∘ UtilityStage(z·k^α) ∘ CapitalInvestmentStage(:k)
+#   = MarkovStage(:z) ∘ UtilityStage(z·k^α) ∘ (ArgmaxStage(:k) ∘ TimeDiscountingStage)
 #
 # `ProfitShock` — `MarkovStage` on the profitability axis `:z`: the AR(1)-in-logs
 #                 idiosyncratic productivity transitions (Rouwenhorst-discretized).
@@ -16,33 +16,29 @@
 #                 value. This is the LOAD-BEARING stage of the example: profit
 #                 depends on BOTH the capital stock `k` AND the profitability `z`,
 #                 and a `UtilityStage` closure `(; k, z, env) -> z·k^α` can read
-#                 both axes. `CapitalInvestmentStage`'s own `effort_cost`/`production`
-#                 closures are `(value; env)` — they see ONLY the operative axis
-#                 (`k`) and `env`, so the `z` dependence of profit CANNOT live in
-#                 the investment stage's reward. Splitting the z-dependent flow
-#                 into a separate `UtilityStage` is what gives `k` a NON-degenerate
-#                 cross-section: the capital choice responds to `z` purely through
-#                 the continuation value, and the persistent `z` chain spreads the
-#                 stationary mass over `(k, z)`.
-# `Invest`      — `CapitalInvestmentStage` on `:k`: from `k` the firm picks next capital
-#                 `k'`, paying a convex cost `φ·i²` on GROSS investment
-#                 `i = k' − (1−δ)k` and discounting by `β = 1/(1+r)`. Production
-#                 in this stage is set to 0 (the operating profit lives in the
-#                 `UtilityStage`); only the adjustment cost + depreciation are here.
+#                 both axes. Keeping the z-dependent flow in its own stage leaves
+#                 `Invest` purely about adjustment: the capital choice responds to
+#                 `z` through the continuation value, and the persistent `z` chain
+#                 spreads the stationary mass over `(k, z)`.
+# `Invest`      — `ArgmaxStage` on `:k` over the pairwise reward `−φ·(k' − (1−δ)k)²`,
+#                 discounted by a `TimeDiscountingStage`: from `k` the firm picks
+#                 next capital `k'`, paying a convex cost `φ·i²` on GROSS investment
+#                 `i = k' − (1−δ)k` and discounting by `β = 1/(1+r)`. The operating
+#                 profit lives in the `UtilityStage`; only the adjustment cost +
+#                 depreciation are here.
 #
-# Why depreciation is REQUIRED (and why `CapitalInvestmentStage`, not `DurableAdjustmentStage`).
-# With concave operating profit `z·k^α` (α<1), no depreciation, and a one-time
-# convex cost, capital is costless to hold forever once installed — its marginal
-# profit `α z k^{α−1}` is positive for all `k`, so the firm would accumulate
-# without bound (no finite optimum, V unbounded). Depreciation `δ` makes holding
-# capital costly every period (maintaining `k` needs gross investment `δk` at cost
-# `φ(δk)²`), so the per-period payoff `z·k^α − φ(δk)²` is eventually decreasing in
-# `k` and the optimum is finite. `CapitalInvestmentStage` carries depreciation in its
-# gross-investment definition `i = k' − (1−δ)k`; `DurableAdjustmentStage` (cost on
-# the net change `k'−k`) does not, hence the choice here.
+# Why depreciation is REQUIRED. With concave operating profit `z·k^α` (α<1), no
+# depreciation, and a one-time convex cost, capital is costless to hold forever
+# once installed — its marginal profit `α z k^{α−1}` is positive for all `k`, so
+# the firm would accumulate without bound (no finite optimum, V unbounded).
+# Depreciation `δ` makes holding capital costly every period (maintaining `k`
+# needs gross investment `δk` at cost `φ(δk)²`), so the per-period payoff
+# `z·k^α − φ(δk)²` is eventually decreasing in `k` and the optimum is finite. The
+# reward carries depreciation in its gross-investment definition
+# `i = k' − (1−δ)k`.
 #
 # The reward `−φ·(k' − (1−δ)k)²` is supermodular in `(k', k)` (cross-partial
-# `2φ(1−δ) ≥ 0`), so `CapitalInvestmentStage`'s divide-and-conquer monotone solve is valid.
+# `2φ(1−δ) ≥ 0`).
 # Prices `r` are exogenous (partial equilibrium): no market to clear, so the
 # "outer loop" is a single `solve_steady_state_given_env!` over `(k, z)`.
 
@@ -104,12 +100,12 @@ end
 
 """
 Build the convex-adjustment capital-investment firm block
-`MarkovStage(:z) ∘ UtilityStage(z·k^α) ∘ CapitalInvestmentStage(:k)`, with `mean_k`,
-`mean_profit`, and `mean_z` moments attached.
+`MarkovStage(:z) ∘ UtilityStage(z·k^α) ∘ (ArgmaxStage(:k) ∘ TimeDiscountingStage)`, with `mean_k`,
+`mean_profit`, `mean_z` and the `k`/`z` marginals and mean capital by `z` attached as moments.
 
 The profitability axis `:z` carries `exp(grid)` (so mean log-z ≈ 0, mean z ≈ 1).
-Operating profit `z·k^α` lives in a `UtilityStage` reading BOTH axes — the
-investment stage's `(value; env)` closures cannot see `z`, so this split is what
+Operating profit `z·k^α` lives in a `UtilityStage` reading BOTH axes, leaving the
+investment argmax purely about adjustment — this split is what
 gives the capital stock a non-degenerate cross-section over `(k, z)`.
 """
 function capital_investment_household(p = capital_investment_params)
@@ -121,20 +117,20 @@ function capital_investment_household(p = capital_investment_params)
         :z => Discrete(z_grid),
     )
 
-    shock  = MarkovStage(layout; axis = :z, transition_matrix = P_z)
+    shock  = MarkovStage(layout; axis = :z, transition_matrix = P_z')
     profit = UtilityStage(layout; utility = (; k, z) -> z * k^p.α)   # reads BOTH k and z
-    invest = CapitalInvestmentStage(layout;
-        axis         = :k,
-        β            = 1 / (1 + p.r),
-        depreciation = p.δ,
-        production   = (k) -> 0.0,                              # profit lives in the UtilityStage
-        effort_cost  = (i) -> p.φ * i^2)                        # convex cost on gross investment i ≥ 0
+    invest = ArgmaxStage(layout; axis = :k,
+        reward = (; before, after) -> -p.φ * max(after - (1 - p.δ) * before, 0.0)^2) ∘
+        TimeDiscountingStage(layout; β = 1 / (1 + p.r))               # convex cost on gross investment i ≥ 0
 
     hh = shock ∘ profit ∘ invest
-    return define_moments!(hh;
-        mean_k      = at_end(integrand = :k, reduce = sum),
-        mean_profit = at_end(integrand = (; k, z) -> z * k^p.α, reduce = sum),
-        mean_z      = at_end(integrand = :z, reduce = sum))
+    return with_moments(hh;
+        mean_k      = at_end(:k),
+        mean_profit = at_end((; k, z) -> z * k^p.α),
+        mean_z      = at_end(:z),
+        k_mass      = at_end(1.0; by = :k),
+        z_mass      = at_end(1.0; by = :z),
+        k_by_z      = at_end((; k) -> k; by = :z))
 end
 
 

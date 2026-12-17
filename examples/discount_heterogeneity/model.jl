@@ -30,10 +30,9 @@
 # stationary infinite-horizon problem. This is exactly what block-diagonal
 # `⊕` delivers — and, unlike the finite-horizon life-cycle product (which
 # needs cross-age threading the block-diagonal form does not supply), here
-# the STANDARD solver works directly: `define_moments!` wraps the product in
-# a singleton ChainStage, and `solve_steady_state_given_env!` runs VFI to a
-# fixed point and Λ to stationarity on the fused tensor, converging each
-# β-slice independently.
+# the STANDARD solver works directly on the product itself, and
+# `solve_steady_state_given_env!` runs VFI to a fixed point and Λ to
+# stationarity on the fused tensor, converging each β-slice independently.
 #
 # Partial equilibrium: fixed exogenous `r`, `w` (no market cleared here).
 # `r` is set below the MOST PATIENT type's impatience knife-edge
@@ -82,12 +81,11 @@ function discount_het_block(β::Float64, p = discount_het_params)
         :beta   => Discrete([1.0]),          # size-1 singleton; product grows it 1 → n
     )
 
-    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_ε)
-    receipt = IncomeStage(layout;
-        wealth_post = (; wealth, income, env) -> (1 + env.r) * wealth + env.w * income)
+    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_ε')
+    receipt = IncomeStage(layout)
     savings = ConsumptionSavingsStage(layout;
         β       = β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)),
+        utility = (; c) -> u_crra(c, Val(p.σ)),
     )
 
     return shock ∘ receipt ∘ savings
@@ -96,15 +94,17 @@ end
 """
 The discount-heterogeneity household block: the direct sum
 `product(block(β_1), …, block(β_n); axis = :beta)` of the per-type blocks,
-with the aggregate `A_mean = ∫ wealth dΛ` moment attached. Per-β wealth is
-computed example-side from the `:beta`-indexed slices of `Λ`.
+with the aggregate `A_mean = ∫ wealth dΛ` moment attached, and the per-β mass
+and wealth held by type carried along the `:beta` axis.
 """
 function discount_het_household(p = discount_het_params)
     blocks = [discount_het_block(β, p) for β in p.β_grid]
-    hh = product(blocks...; axis = :beta)
-    return define_moments!(hh;
-        A_mean = at_end(integrand = :wealth, reduce = sum),
-    )
+    # The product fans the moments into every factor: `A_mean` sums across β-types at the read,
+    # while the `by = :beta` moments concatenate the factors' values along the product axis.
+    return with_moments(product(blocks...; axis = :beta);
+        A_mean      = at_end(:wealth),
+        beta_mass   = at_end(1.0; by = :beta),
+        beta_wealth = at_end(:wealth; by = :beta))
 end
 
 

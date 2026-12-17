@@ -97,7 +97,7 @@ function mrrh_household(p = params)
 
     commute = LogitChoiceStage(layout;
         axis        = :workplace,
-        cost_matrix = (; residence) -> commute_cost(residence, p),
+        cost_matrix = (; residence) -> commute_cost(residence, p)',
         ε           = p.ε,
     )
     amenity = UtilityStage(layout;
@@ -110,16 +110,16 @@ function mrrh_household(p = params)
         end)
     savings = ConsumptionSavingsStage(layout;
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)))
+        utility = (; c) -> u_crra(c, Val(p.σ)))
 
     hh = commute ∘ amenity ∘ receipt ∘ savings
 
     work_at(loc) = (; workplace) -> workplace == loc ? 1.0 : 0.0
-    return define_moments!(hh;
-        K_supplied  = at_end(integrand = :wealth, reduce = sum),
-        emp_west    = at_end(integrand = work_at(:west),   reduce = sum),
-        emp_center  = at_end(integrand = work_at(:center), reduce = sum),
-        emp_east    = at_end(integrand = work_at(:east),   reduce = sum),
+    return moments_at_end(hh;
+        K_supplied  = :wealth,
+        emp_west    = work_at(:west),
+        emp_center  = work_at(:center),
+        emp_east    = work_at(:east),
     )
 end
 

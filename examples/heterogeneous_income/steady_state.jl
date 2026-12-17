@@ -6,8 +6,7 @@
 # return `r` and wage `w` are exogenous and fixed (no market to clear), so
 # the solve is a SINGLE `solve_steady_state_given_env!` at the fixed env —
 # no outer tatonnement loop. The only example-side work beyond the call is
-# the per-type wealth decomposition, computed from the stationary `Λ` and
-# the cell grid (plain aggregation, not a new stage).
+# the per-type wealth decomposition, read from the block's moments.
 
 include("model.jl")
 
@@ -28,18 +27,14 @@ function hip_steady_state(p = hip_params; verbosity = 1)
     res = solve_steady_state_given_env!(hh, env)
     (; V, Λ, history) = res
 
-    # Per-type wealth decomposition from the stationary Λ #
-    #----------------------------------------------------#
-    # Λ is shaped (N_w, n_ε, n_θ); the :income_type axis is position 3.
-    out_layout = end_layout(hh)
-    cells = cell_array(out_layout)
+    # Per-type wealth decomposition from the block's moments #
+    #-------------------------------------------------------#
     nθ = length(p.θ_grid)
 
-    type_mass        = [sum(Λ[:, :, k])                                       for k in 1:nθ]
-    type_wealth_sum  = [sum(getproperty.(cells[:, :, k], :wealth) .* Λ[:, :, k]) for k in 1:nθ]
-    type_mean_wealth = type_wealth_sum ./ type_mass
+    type_mass        = res.moments.type_mass
+    type_mean_wealth = res.moments.type_wealth ./ type_mass
 
-    A_mean = compute_moments(hh, Λ, env).A_mean
+    A_mean = res.moments.A_mean
 
     if verbosity > 0
         @printf "HIP steady state (σ = %.1f, r = %.3f, w = %.2f, β = %.3f)\n" p.σ p.r p.w p.β

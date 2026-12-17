@@ -1,135 +1,87 @@
-###############################################################
-# Outer-loop public API — Stage-keyed                          #
-###############################################################
+# Outer-loop public API #
+#=======================#
 #
-# Single-env solves warm-starting from the chain's buffer, the derivative services, and the
-# transition delegate.
+# Single-env solves warm-starting from the stage's buffers, the derivative services, and the
+# transition delegate. Every entry point reaches its stage through the accessors and sweeps every
+# stage answers, and evaluates its moments once its sweeps have converged.
 
-# Inner fixed points — public delegates #
-#---------------------------------------#
+# Inner fixed points #
+#--------------------#
 
-"Stage-keyed VFI: warm-start from the chain's buffer unless `V_init` is given, and write `V` back."
-function solve_vfi_steady_state_given_env!(stage::AbstractStage, env;
-                                           V_init       = nothing,
-                                           tol::Real    = 1e-7,
-                                           maxiter::Int = 4000)
-    V0 = if V_init === nothing
-        V_buf = copy(V_start_buffer(stage))
-        all(iszero, V_buf) ? zero(V_start_buffer(stage)) : V_buf
-    else
-        V_init
+"Backward-iterate `V` to its fixed point at a fixed `env`, warm-starting from the stage's `V_start` buffer unless `V_init` is given, and write `V` back."
+function solve_vfi_steady_state_given_env!(stage::AbstractStage, env; V_init = nothing, tol::Real = 1e-7, maxiter::Int = 4000)
+    res = _solve_fixpoint!(stage, V_start_buffer(stage), @something(V_init, copy(V_start_buffer(stage)));
+                           tol, maxiter, who = "solve_vfi_steady_state_given_env!") do V, iters
+        backward!(stage, V, env; env_changed = iters == 0 ? nothing : false)
     end
-    res = solve_vfi_steady_state_given_env!(stage.spec, env, stage.buffer;
-                                            V_init = V0, tol, maxiter)
-    copyto!(V_start_buffer(stage), res.V)
-    return (; V = copy(res.V), iters = res.iters, converged = res.converged)
+    return (; V = res.x, res.iters, res.converged)
 end
 
-"Stage-keyed Λ-iteration from `Λ_init` or the uniform default, writing `Λ` back to the buffer."
-function solve_lambda_steady_state_given_env!(stage::AbstractStage;
-                                              Λ_init=nothing,
-                                              tol::Real=1e-6,
-                                              maxiter::Int=20_000)
-    Λ0 = @something Λ_init _default_Λ_init(stage.buffer)
-    res = solve_lambda_steady_state_given_env!(stage.spec, stage.buffer;
-                                               Λ_init=Λ0, tol, maxiter)
-    copyto!(Λ_end_buffer(stage), res.Λ)
-    return (; Λ=copy(res.Λ), iters=res.iters, converged=res.converged)
+"Forward-iterate `Λ` from `Λ_init` or the uniform default to the stationary distribution, through the kernels the last `backward!` seated, and write `Λ` back."
+function solve_lambda_steady_state_given_env!(stage::AbstractStage; Λ_init = nothing, tol::Real = 1e-6, maxiter::Int = 20_000)
+    res = _solve_fixpoint!((Λ, _) -> forward!(stage, Λ), stage, Λ_end_buffer(stage), @something(Λ_init, _default_Λ_init(stage));
+                           tol, maxiter, who = "solve_lambda_steady_state_given_env!")
+    return (; Λ = res.x, res.iters, res.converged)
 end
 
 
-# Bundle: V then Λ at a single env, with bookkeeping #
-#----------------------------------------------------#
+# Bundle: V then Λ at a single env #
+#----------------------------------#
 
 """
-Solve the household block at one `env`: `V`, then the stationary `Λ`, then the attached moments.
-Warm-starts `V` from the chain's buffer and writes `V`/`Λ` back.
+Solve the household block at one `env`: `V`, then the stationary `Λ`, then the moments the block
+emits. One last `forward!` carries the converged iterate across the block, so every moment pairs
+with the measure reaching its own boundary on that one sweep.
 """
-function solve_steady_state_given_env!(stage::ChainStage, env;
+function solve_steady_state_given_env!(stage::AbstractStage, env;
                                        vfi_tol::Real       = 1e-7,
                                        vfi_maxiter::Int    = 4000,
                                        lambda_tol::Real    = 1e-6,
                                        lambda_maxiter::Int = 20_000,
                                        V_init              = nothing,
                                        Λ_init              = nothing)
-    spec, buffer = stage.spec, stage.buffer
-
-    V0 = if V_init === nothing
-        V_buf = copy(V_start_buffer(stage))
-        all(iszero, V_buf) ? _default_V_init(buffer) : V_buf
-    else
-        V_init
-    end
-    Λ0 = @something Λ_init _default_Λ_init(buffer)
-
-    res = solve_steady_state_given_env!(spec, env, buffer;
-                                        V_init = V0, Λ_init = Λ0,
-                                        vfi_tol, vfi_maxiter,
-                                        lambda_tol, lambda_maxiter)
-    V, Λ = res.V, res.Λ
-
-    copyto!(V_start_buffer(stage), V)
-    copyto!(Λ_end_buffer(stage),   Λ)
-
-    moments = isempty(spec.moments) ? (;) : compute_moments(stage, Λ, env)
-    return (; V = copy(V), Λ = copy(Λ),
-            moments,
-            history = (vfi_iters = res.vfi_iters,
-                       lambda_iters = res.lambda_iters),
-            iters = res.vfi_iters + res.lambda_iters)
+    vfi = solve_vfi_steady_state_given_env!(stage, env; V_init, tol=vfi_tol, maxiter=vfi_maxiter)
+    lam = solve_lambda_steady_state_given_env!(stage; Λ_init, tol=lambda_tol, maxiter=lambda_maxiter)
+    Λ   = copy(forward!(stage, lam.Λ))          # one sweep of the converged iterate across the block
+    compute_moments!(stage, lam.Λ, env)
+    tabulated = integrands(stage)
+    return (; vfi.V, Λ,
+            moments = moments(stage), integrands = tabulated, policies = tabulated,
+            history = (vfi_iters = vfi.iters, lambda_iters = lam.iters),
+            iters   = vfi.iters + lam.iters)
 end
 
 
-# Steady-state gradient — the permanent-shock comparative static #
-#----------------------------------------------------------------#
+# Steady-state gradient, and the transition delegate #
+#----------------------------------------------------#
 
 """
-The permanent-shock comparative static `∂(steady-state moment)/∂env`, as a `Dict` keyed by
-`(input, output)`. Every moment must reduce with `sum`; `mode = :fd` is the only mode.
+The permanent-shock comparative static `∂(steady-state moment)/∂env`, a `Dict` keyed by
+`(input, output)` at the block's precision, by `:fd` alone: `h` defaults to `_default_fd_step` and a
+wider one is refused unless `allow_wide_step`, which widens the difference quotient alone.
 """
-function compute_steady_state_gradient(stage::ChainStage, env_ss;
-                                       inputs=nothing, outputs=nothing,
-                                       mode::Symbol=:fd, h::Real=1e-5, kwargs...)
-    mode === :fd || error(
-        "compute_steady_state_gradient: mode = :$mode. The steady state is a fixed point, and " *
-        "differentiating one is out of scope for this package — the derivative of a fixed point is " *
-        "not the derivative of the loop that finds it. `:fd` re-solves at `env ± h`.")
+function compute_steady_state_gradient(stage::AbstractStage, env_ss;
+                                       inputs=nothing, outputs=nothing, mode::Symbol=:fd,
+                                       h::Real=_default_fd_step(stage), allow_wide_step::Bool=false, kwargs...)
+    mode === :fd || throw(ArgumentError("compute_steady_state_gradient: differentiating a fixed point is out of scope; `:fd` re-solves at `env ± h`."))
+    step = _step_at_precision("compute_steady_state_gradient", stage, h, allow_wide_step)
     (; V_ss, Λ_ss, in_names, out_names) =
         _derivative_service_setup("compute_steady_state_gradient", stage, env_ss, inputs, outputs, mode)
     tols = merge((; vfi_tol = SS_PRECONDITION_TOL, lambda_tol = SS_PRECONDITION_TOL), values(kwargs))
-    return _ss_gradient_fd(stage, env_ss, V_ss, Λ_ss, in_names, out_names; h, tols...)
+    return _ss_gradient_fd(stage, env_ss, V_ss, Λ_ss, in_names, out_names; h=step, tols...)
 end
 
 
-# Transition path — public delegate #
-#-----------------------------------#
-
-"Stage-keyed deterministic transition along `env_path`, from initial distribution `Λ_0` to terminal value `V_T`."
-solve_transition_given_env_path!(stage::ChainStage, env_path::AbstractVector;
-                                 Λ_0::AbstractArray,
-                                 V_T::AbstractArray) =
-    solve_transition_given_env_path!(stage.spec, env_path;
-                                     Λ_0, V_T,
-                                     boundaries=boundaries(stage),
-                                     interiors=interiors(stage))
-
 """
-The direct method: one Dual replay of `env_path` gives `∂(moment path)/∂env_path[s][input]`, a
-NamedTuple of vectors over output dates, one per moment — column `s` of the Jacobian at a flat path.
+The direct method: one Dual replay of `env_path` gives `∂(moment path)/∂env_path[s][input]`, column
+`s` of the Jacobian, as a NamedTuple of vectors over output dates.
 """
-function compute_direct_ssj(stage::ChainStage, env_path::AbstractVector;
-                            input::Symbol, s::Int, Λ_0::AbstractArray, V_T::AbstractArray)
-    @assert !isempty(stage.spec.moments) "compute_direct_ssj: the chain has no moments attached; call define_moment! first."
-    @assert 1 ≤ s ≤ length(env_path) "compute_direct_ssj: shock date s = $s is outside the 1:$(length(env_path)) path."
-    TD    = ForwardDiff.Dual{HhsLiftTag, Float64, 1}
-    path  = [t == s ? _seed_env(env_path[t], (input,), TD) : env_path[t] for t in eachindex(env_path)]
-    res   = solve_transition_given_env_path!(stage, path; Λ_0, V_T=TD.(V_T))
-    names = Tuple(keys(stage.spec.moments))
+function compute_direct_ssj(stage::AbstractStage, env_path::AbstractVector;
+                            input::Symbol, s::Int, Λ_0::AbstractArray, V_T::AbstractArray, outputs=nothing)
+    names = _output_names("compute_direct_ssj", stage, outputs)
+    1 ≤ s ≤ length(env_path) || throw(ArgumentError("compute_direct_ssj: shock date s = $s is outside the 1:$(length(env_path)) path."))
+    TD   = ForwardDiff.Dual{HhsLiftTag, primal_eltype(eltype(stage)), 1}
+    path = [t == s ? _seed_env(env_path[t], (input,), TD) : env_path[t] for t in eachindex(env_path)]
+    res  = solve_transition_given_env_path!(stage, path; Λ_0, V_T=TD.(V_T))
     return NamedTuple{names}(map(o -> [ForwardDiff.partials(m[o], 1) for m in res.moments_path], names))
 end
-
-"Refuse a block that is not a chain by name."
-compute_steady_state_gradient(stage::AbstractStage, args...; kwargs...) =
-    _derivative_service_setup("compute_steady_state_gradient", stage)
-compute_direct_ssj(stage::AbstractStage, args...; kwargs...) =
-    _derivative_service_setup("compute_direct_ssj", stage)

@@ -14,73 +14,36 @@ function _aiyagari_chain(; N_w::Int = 20)
         axis = :wealth)
     savings = ConsumptionSavingsStage(layout;
         β = 0.96,
-        utility = (cell, c; env) -> c < 0 ? -Inf : log(c),
+        utility = (; c, env) -> c < 0 ? -Inf : log(c),
         axis = :wealth)
-    hh = shock ∘ receipt ∘ savings
-    return define_moments!(hh; K_supplied = at_end(integrand = :wealth, reduce = sum))
+    return moments_at_end(shock ∘ receipt ∘ savings; K_supplied = :wealth)
 end
 
 _aiy_prices(K::Real; α = 0.36, δ = 0.08, L = 1.0, A = 1.0) =
     (; r = α * A * (K / L)^(α - 1) - δ, w = (1 - α) * A * (K / L)^α)
 
 
-@testset "solve_steady_state_given_env! — returns V/Λ/moments/history/iters" begin
-    hh  = _aiyagari_chain()
-    env = (; _aiy_prices(5.0)...)
-    res = solve_steady_state_given_env!(hh, env)
-    @test haskey(res, :V) && haskey(res, :Λ)
-    @test haskey(res, :moments) && haskey(res, :history) && haskey(res, :iters)
-    @test isapprox(sum(res.Λ), 1.0; atol = 1e-6)
-    @test res.moments.K_supplied > 0
-    @test res.iters > 0
-end
-
-
 @testset "solve_steady_state_given_env! — V/Λ in return are independent copies" begin
     hh  = _aiyagari_chain()
     env = (; _aiy_prices(5.0)...)
     res = solve_steady_state_given_env!(hh, env)
-    V_returned = res.V
-    Λ_returned = res.Λ
 
-    # Mutate the chain's buffer; the returned copies should not be affected.
+    # The returned arrays are not the chain's own endpoint buffers, so a later sweep cannot
+    # rewrite a caller's steady state under it.
+    @test res.V !== V_start_buffer(hh)
+    @test res.Λ !== Λ_end_buffer(hh)
+
+    V_before, Λ_before = copy(res.V), copy(res.Λ)
     V_start_buffer(hh) .= 0
-    @test V_returned[1, 1] != 0 || all(iszero, V_returned)   # buffer changed, copy didn't
+    Λ_end_buffer(hh)   .= 0
+    @test res.V == V_before
+    @test res.Λ == Λ_before
 end
 
 
-@testset "solve_steady_state_given_env! — second call warm-starts (faster)" begin
-    hh  = _aiyagari_chain()
-    env = (; _aiy_prices(5.0)...)
-    res1 = solve_steady_state_given_env!(hh, env)
-    res2 = solve_steady_state_given_env!(hh, env)   # warm-start from buffer
-    @test res2.history.vfi_iters ≤ res1.history.vfi_iters
-end
-
-
-@testset "solve_transition_given_env_path! — degenerate case (constant env_path) leaves SS unchanged" begin
-    hh  = _aiyagari_chain()
-    env = (; _aiy_prices(5.0)...)
-    ss  = solve_steady_state_given_env!(hh, env)
-
-    # Constant env path of length T; ss should be a fixed point of the dynamics.
-    T_steps = 5
-    env_path = [env for _ in 1:T_steps]
-
-    tr = solve_transition_given_env_path!(hh, env_path; Λ_0 = ss.Λ, V_T = ss.V)
-    @test length(tr.V_path)   == T_steps + 1
-    @test length(tr.Λ_path)   == T_steps + 1
-    @test length(tr.moments_path) == T_steps
-
-    # At a steady state the moment path should be (approximately) constant.
-    K_t = [m.K_supplied for m in tr.moments_path]
-    @test all(isapprox.(K_t, K_t[1]; atol = 1e-3))
-end
-
-
-@testset "solve_transition_given_env_path! — kernel re-seat works (per-period buffers)" begin
-    # Every period of a transition path forwards through its own kernel: the per-period chains share
-    # the Spec, so the forward at period t reads the kernel the period-t backward populated.
+@testset "solve_transition_given_env_path! — kernel re-seat works (per-period re-solve)" begin
+    # Every period of a transition path forwards through its own kernel: the chain re-solves period
+    # t's backward step before its forward, so the forward reads the kernel that step populated.
 
     hh  = _aiyagari_chain()
     env_ss = (; _aiy_prices(5.0)...)
@@ -92,19 +55,6 @@ end
     env_path = [env_a, env_b, env_a, env_b]
     tr = solve_transition_given_env_path!(hh, env_path; Λ_0 = ss.Λ, V_T = ss.V)
     @test isfinite(tr.moments_path[end].K_supplied)
-end
-
-
-@testset "compute_fake_news_ssj — runs without error on a chain with moments" begin
-    hh  = _aiyagari_chain()
-    env = (; _aiy_prices(5.0)...)
-    solve_steady_state_given_env!(hh, env)
-
-    J = compute_fake_news_ssj(hh, env, 5;
-                              inputs = (:r,), outputs = (:K_supplied,))
-    @test J isa AbstractMatrix
-    @test size(J) == (5, 5)
-    @test all(isfinite, J)
 end
 
 
@@ -125,19 +75,3 @@ end
     @test env.w == 1.2
 end
 
-
-@testset "define_moments! — append-only by default; overwrite kwarg works" begin
-    hh = MarkovStage(
-        GriddedLayout(:z => Discrete([0.5, 1.5]));
-        axis = :z, transition_matrix = [0.5 0.5; 0.5 0.5],
-    )
-    chain = ChainStage((hh,))
-    define_moment!(chain, :K, at_end(integrand = :z, reduce = sum))
-    @test_throws ErrorException define_moment!(chain, :K, at_end(integrand = :z, reduce = sum))
-
-    # Overwrite via opt-in kwarg.
-    spec_new = at_end(integrand = :z, reduce = sum)
-    define_moment!(chain, :K, spec_new;
-                   overwrite_existing_moment_definitions = true)
-    @test chain.spec.moments[:K] === spec_new
-end

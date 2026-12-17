@@ -6,7 +6,7 @@
 # Neighborhoods" (JPE 2007): households of different income types choose a
 # neighborhood via a (mixed) logit, valuing amenities, neighborhood
 # composition, and price — and PRICES CLEAR each neighborhood's fixed
-# housing supply. The within-period household block is the catalog's exact
+# housing supply. The within-period household block is an exact
 # `∘`-composition, in time order:
 #
 #     NbhdChoice ∘ Flow ∘ Discount
@@ -80,7 +80,7 @@ function bfm_household(p = params)
 
     nbhd_choice = LogitChoiceStage(layout;
         axis        = :neighborhood,
-        cost_matrix = move_cost_matrix(p),
+        cost_matrix = move_cost_matrix(p)',
         ε           = p.ε)
     flow = UtilityStage(layout;
         utility = (; income_type, neighborhood, env) -> begin
@@ -94,14 +94,13 @@ function bfm_household(p = params)
 
     in_nbhd(n)      = (; neighborhood) -> neighborhood == n ? 1.0 : 0.0
     rich_in(n)      = (; neighborhood, income_type) -> (neighborhood == n && income_type == :rich) ? 1.0 : 0.0
-    return define_moments!(hh;
-        pop_south     = at_end(integrand = in_nbhd(:south),   reduce = sum),
-        pop_midtown   = at_end(integrand = in_nbhd(:midtown), reduce = sum),
-        pop_heights   = at_end(integrand = in_nbhd(:heights), reduce = sum),
-        rich_south    = at_end(integrand = rich_in(:south),   reduce = sum),
-        rich_midtown  = at_end(integrand = rich_in(:midtown), reduce = sum),
-        rich_heights  = at_end(integrand = rich_in(:heights), reduce = sum),
-    )
+    return moments_at_end(hh;
+        pop_south     = in_nbhd(:south),
+        pop_midtown   = in_nbhd(:midtown),
+        pop_heights   = in_nbhd(:heights),
+        rich_south    = rich_in(:south),
+        rich_midtown  = rich_in(:midtown),
+        rich_heights  = rich_in(:heights))
 end
 
 

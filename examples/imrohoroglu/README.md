@@ -25,8 +25,8 @@ EmploymentShock ∘ IncomeReceipt ∘ ConsumptionSavingsStage
 
 No bespoke stage — three existing exported stages composed with `∘`,
 parameterized by the transition matrix `P_e`, the log wealth grid, and the
-receipt closure. Two precautionary moments are attached via
-`define_moments!`: `A_mean` (aggregate buffer stock) and
+receipt closure. Two precautionary moments are attached to the block:
+`A_mean` (aggregate buffer stock) and
 `frac_constrained` (mass at the `a = 0` liquidity constraint).
 
 ## Equilibrium framing

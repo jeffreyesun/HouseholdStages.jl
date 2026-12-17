@@ -73,7 +73,8 @@ permanent earnings type enters as a plain extra `:income_type` Discrete
 axis with NO Markov stage; the `IncomeStage` budget closure reads it
 (`(; wealth, income, income_type, env)`), scaling the stochastic shock:
 `b ↦ (1+r)·b + w·income_type·income`. The aggregate `A_mean = ∫ wealth dΛ`
-moment is attached; per-type wealth is computed example-side from `Λ`.
+moment is attached alongside the mass in each type and the wealth it holds,
+both kept `by = :income_type`.
 """
 function hip_household(p = hip_params)
     layout = GriddedLayout(
@@ -82,19 +83,20 @@ function hip_household(p = hip_params)
         :income_type => Discrete(p.θ_grid),     # permanent: no MarkovStage on this axis
     )
 
-    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_ε)
+    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_ε')
     receipt = IncomeStage(layout;
         wealth_post = (; wealth, income, income_type, env) ->
             (1 + env.r) * wealth + env.w * income_type * income)
     savings = ConsumptionSavingsStage(layout;
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)),
+        utility = (; c) -> u_crra(c, Val(p.σ)),
     )
 
     hh = shock ∘ receipt ∘ savings
-    return define_moments!(hh;
-        A_mean = at_end(integrand = :wealth, reduce = sum),
-    )
+    return with_moments(hh;
+        A_mean      = at_end(:wealth),
+        type_mass   = at_end(1.0; by = :income_type),
+        type_wealth = at_end(:wealth; by = :income_type))
 end
 
 

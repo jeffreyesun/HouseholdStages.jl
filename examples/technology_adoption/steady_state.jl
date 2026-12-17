@@ -31,7 +31,7 @@ function adoption_fixed_point(share0::Real, p = params;
             solve_steady_state_given_env!(hh, env) :
             solve_steady_state_given_env!(hh, env; V_init = V, Λ_init = Λ)
         (; V, Λ) = res
-        share_new = compute_moments(hh, Λ, env).adoption_share
+        share_new = res.moments.adoption_share
         iters += 1
         abs(share_new - share) < tol && (share = share_new; break)
         share = (1 - damping) * share + damping * share_new

@@ -35,7 +35,7 @@
 # `SetDurable`  — `WealthChangeStage(:durable, d ↦ d')` commits the chosen stock.
 # `Forget`      — `ForgetfulSumStage(:durable_choice)` collapses the auxiliary axis.
 # `ConsumptionSavings` — `ConsumptionSavingsStage(:liquid)`; `c = b_post − b'`, flow utility over `c`
-#                 and the durable service `θ·log(d+1)` folded in via `utility_axes = (:durable,)`.
+#                 and the durable service `θ·log(d+1)`, declared as the utility's `durable` keyword.
 #
 # The fixed adjustment cost + down-payment ride the FOLLOWING `Debit` WealthChange — never the choice
 # reward (mirroring BuyHomeStage ∘ WealthChangeStage and the two-asset-HANK deposit). Returns/wage are
@@ -84,8 +84,10 @@ u_durable(c, d, p) = c <= 0 ? -Inf : u_crra(c, Val(p.σ)) + p.θ * log(d + 1)
 
 """
 Build the durable+liquid (S,s) block via the auxiliary-choice-axis pattern (existing stages only, no
-bespoke stage). `mean_liquid`, `mean_durable` attached as moments; the adjustment rate is computed
-driver-side from the choice policy (it is a transition statistic, invisible to an `at_end` integrand).
+bespoke stage). `mean_liquid`, `mean_durable` attached as moments; the adjustment rate is the mass
+of `adjust_mass` over `mass_pre`, both at the start of `debit`, where the chosen durable
+`:durable_choice` and the pre-choice stock `:durable` are both live (it is invisible at_end, where
+every choice has landed on the same durable coordinate).
 """
 function durable_liquid_household(p = durable_liquid_params)
     bgrid = collect(range(0.0, p.b_max; length = p.N_b))
@@ -93,8 +95,8 @@ function durable_liquid_household(p = durable_liquid_params)
     axes_base = (:liquid  => GriddedContinuous(bgrid),
                  :durable => GriddedContinuous(p.d_sizes),
                  :income  => Discrete(p.y_grid))
-    block = GriddedLayout(axes_base..., :durable_choice => Discrete([1]))            # pre/post-choice: singleton
-    full  = GriddedLayout(axes_base..., :durable_choice => Discrete(collect(1:N_d))) # choice block: full
+    layout = GriddedLayout(axes_base..., :durable_choice => Discrete([1]))            # pre/post-choice: singleton
+    full   = GriddedLayout(axes_base..., :durable_choice => Discrete(collect(1:N_d))) # inside the choice: full
 
     # Cash outlay of moving the stock d → d': buy/sell the net change at price p, plus a fixed cost F
     # whenever the stock changes (the (S,s) friction). Zero on keep.
@@ -108,25 +110,27 @@ function durable_liquid_household(p = durable_liquid_params)
         P_d[k, k - 1] = p.π_dep
         P_d[k, k]     = 1 - p.π_dep
     end
-    depreciate = MarkovStage(block; axis = :durable, transition_matrix = P_d)
+    depreciate = MarkovStage(layout; axis = :durable, transition_matrix = P_d')
 
-    shock   = MarkovStage(block; axis = :income, transition_matrix = p.P_y)
-    receipt = WealthChangeStage(block; axis = :liquid,                               # cash on hand
+    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y')
+    receipt = WealthChangeStage(layout; axis = :liquid,                               # cash on hand
         wealth_post = (; liquid, income) -> (1 + p.r_b) * liquid + p.w * income)
-    choose  = ArgmaxStage(block, full; axis = :durable_choice, reward = zeros(N_d, 1)) # grows 1 → N_d
+    choose  = ArgmaxStage(layout, full; axis = :durable_choice, reward = zeros(N_d, 1)) # grows 1 → N_d
     debit   = WealthChangeStage(full; axis = :liquid,                                # b ↦ max(b − outlay(d',d), ε)
         wealth_post = (; durable_choice, durable, liquid) -> max(liquid - outlay(durable_choice, durable), p.ε))
+    debit   = with_moments(debit;                                                     # at the choice, both stocks live
+        adjust_mass = at_start((; durable, durable_choice) -> p.d_sizes[Int(durable_choice)] == durable ? 0.0 : 1.0),
+        mass_pre    = at_start(1.0))
     setdur  = WealthChangeStage(full; axis = :durable,                               # d ↦ d'
         wealth_post = (; durable_choice) -> p.d_sizes[Int(durable_choice)])
     forget  = ForgetfulSumStage(full; axis = :durable_choice)
-    savings = ConsumptionSavingsStage(block; β = p.β, axis = :liquid,                # c = b_post − b'
-        utility = (cell, c) -> u_durable(c, cell.durable, p),
-        utility_axes = (:durable,))
+    savings = ConsumptionSavingsStage(layout; β = p.β, axis = :liquid,                # c = b_post − b'
+        utility = (; c, durable) -> u_durable(c, durable, p))
 
     hh = depreciate ∘ shock ∘ receipt ∘ choose ∘ debit ∘ setdur ∘ forget ∘ savings
-    return define_moments!(hh;
-        mean_liquid  = at_end(integrand = :liquid,  reduce = sum),
-        mean_durable = at_end(integrand = :durable, reduce = sum))
+    return moments_at_end(hh;
+        mean_liquid  = :liquid,
+        mean_durable = :durable)
 end
 
 

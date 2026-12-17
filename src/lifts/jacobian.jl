@@ -1,103 +1,101 @@
-###########################################
 # lift_jacobian (forward-mode + adjoints) #
-###########################################
-#
-# Forward-mode AD by rebuilding a stage's buffer at a Dual eltype, and reverse-mode VJPs.
+#=========================================#
 
-"Rebundle a stage's spec against its own two boundary layouts at buffer eltype `T`."
-with_eltype(stage::AbstractPrimitiveStage, ::Type{T}) where {T} =
-    bundle(stage.spec, start_layout(stage), end_layout(stage), T)
+# Primal reads #
+#--------------#
 
-with_eltype(chain::ChainStage, ::Type{T}) where {T} =
-    ChainStage(chain.spec, boundaries(chain), interiors(chain), T)
+"The plain value at the bottom of a nested `Dual`; the identity on any other `Real`."
+@inline _frz(x::ForwardDiff.Dual) = _frz(ForwardDiff.value(x))
+@inline _frz(x::Real)             = x
 
-with_eltype(s::ProductStage, ::Type{T}) where {T} =
-    ProductStage(s.spec, start_layout(s), end_layout(s), interiors(s), T)
+_frz_env(env::NamedTuple) = map(_frz_entry, env)
+_frz_env(env) = env
 
-# lift_jacobian #
-#---------------#
+@inline _frz_entry(v::Real) = _frz(v)
+@inline _frz_entry(v)       = v isa AbstractArray{<:ForwardDiff.Dual} ? _frz.(v) : _frz_env(v)
 
-"""
-The default ForwardDiff tag for package-built forward lifts.
-"""
+carries_tangents(::Type)                      = false
+carries_tangents(::Type{<:ForwardDiff.Dual})  = true
+
+"The primal float type under any ForwardDiff tangent lanes; grids collect at it, tangent-free, so they never collide with the θ-solvers' probe tags."
+primal_eltype(::Type{T}) where {T} = T
+primal_eltype(::Type{T}) where {T<:ForwardDiff.Dual} = primal_eltype(ForwardDiff.valtype(T))
+
+# Lifts #
+#-------#
+
+"Rebundle a stage's spec against its own layouts at buffer eltype `T`: a lift, which keeps the precision (`primal_eltype(T)` must equal the layouts'); `with_precision` changes it."
+with_eltype(stage::AbstractStage, ::Type{T}) where {T} =
+    (_assert_lift_precision(stage, T); _rebuild(stage, stage.spec, T))
+
+_assert_lift_precision(stage, ::Type{T}) where {T} =
+    primal_eltype(T) === eltype(start_layout(stage)) || throw(ArgumentError("with_eltype: a lift keeps the precision; $T has primal $(primal_eltype(T)) and the layouts declare $(eltype(start_layout(stage)))."))
+
+"Rebuild `stage` at precision `F`: every layout retyped, every leaf rebuilt from its spec."
+with_precision(stage::AbstractStage, ::Type{F}) where {F<:AbstractFloat} =
+    _rebuild(stage, stage.spec, F)
+
+_retype(l::GriddedLayout, ::Type{F}) where {F} = eltype(l) === F ? l : with_eltype(l, F)
+_retype(x::Union{Tuple, NamedTuple}, ::Type{F}) where {F} = map(y -> _retype(y, F), x)
+_retype(x, ::Type) = x
+
+"The constructor a stage is rebuilt through, and the construction data it takes beyond a spec — its two layouts and its interior, or a chain's boundaries and interiors — retyped to `F`."
+_rebuild_from(s::AbstractStage, ::Type{F}, interior) where {F} =
+    (bundle, _retype(start_layout(s), F), _retype(end_layout(s), F), _retype(interior, F))
+_rebuild_from(c::ChainStage, ::Type{F}, interior) where {F} =
+    (ChainStage, _retype(boundaries(c), F), _retype(interior.interiors, F))
+
+"`stage` rebuilt from `spec` around `interior` at buffer eltype `T`, back on the device it lives on."
+function _rebuild(stage::AbstractStage, spec, ::Type{T}, interior = _component_interior(stage)) where {T}
+    (ctor, data...) = _rebuild_from(stage, primal_eltype(T), interior)
+    return _relocate_like(ctor(spec, data..., T), stage)
+end
+
 struct HhsLift end
 const HhsLiftTag = typeof(ForwardDiff.Tag(HhsLift(), Float64))
 
-"Rebuild `stage` with `ForwardDiff.Dual{tag, primal_eltype, n_dual}`-typed buffers, carrying tangents."
-lift_jacobian(stage::AbstractStage; n_dual::Int=1, tag::Type=HhsLiftTag,
-              primal_eltype::Type=Float64) =
-    with_eltype(stage, ForwardDiff.Dual{tag, primal_eltype, n_dual})
+"`stage` rebuilt with `ForwardDiff.Dual{tag, primal_eltype, n_dual}` buffers, carrying `n_dual` tangent directions."
+function lift_jacobian(stage::AbstractStage; n_dual::Int=1, tag::Type=HhsLiftTag,
+                       primal_eltype::Type=HouseholdStages.primal_eltype(eltype(stage)))
+    return with_eltype(stage, ForwardDiff.Dual{tag, primal_eltype, n_dual})
+end
 
 # Reverse-mode adjoints #
 #-----------------------#
-#
-#   forward (primal)        Λ_end   = K · Λ_start
-#   backward (primal)       V_start = K^T · V_end  (+ flow payoff r)
-#   forward_adjoint (VJP)   dΛ_start = K^T · dΛ_end
-#   backward_adjoint (VJP)  dV_end   = K · dV_start
 
-"VJP of `backward!` w.r.t. `V_end`: `dV_start = ∂L/∂V_start ↦ dV_end = ∂L/∂V_end`."
-backward_adjoint!(spec::AbstractStageSpec, dV_start, buffer) =
-    error("backward_adjoint! not implemented for $(typeof(spec))")
-backward_adjoint!(stage::AbstractCompositeStage, dV_start) =
-    backward_adjoint!(stage.spec, dV_start, stage.buffer)
+"VJP of `backward!` w.r.t. `V_end`, `K · dV_start`, written into the stage's adjoint buffer `dV_end`."
+backward_adjoint!(stage::AbstractStage, dV_start) =
+    forward!(stage.scratch.dV_end, stage.kernel, dV_start; scratch = stage.scratch.kernel_scratch)
 
-"VJP of `forward!` w.r.t. `Λ_start`: `dΛ_end = ∂L/∂Λ_end ↦ dΛ_start = ∂L/∂Λ_start`."
-forward_adjoint!(spec::AbstractStageSpec, dΛ_end, buffer) =
-    error("forward_adjoint! not implemented for $(typeof(spec))")
-forward_adjoint!(stage::AbstractCompositeStage, dΛ_end) =
-    forward_adjoint!(stage.spec, dΛ_end, stage.buffer)
+"VJP of `forward!` w.r.t. `Λ_start`, `Kᵀ · dΛ_end`, written into the stage's adjoint buffer `dΛ_start`."
+forward_adjoint!(stage::AbstractStage, dΛ_end) =
+    backward!(stage.scratch.dΛ_start, stage.kernel, dΛ_end; scratch = stage.scratch.kernel_scratch)
 
-# Primitive stages: `stage.kernel` applied the other way, allocated at the stage's far layout.
-forward_adjoint!(stage::AbstractPrimitiveStage, dΛ_end) =
-    backward!(similar(dΛ_end, layout_size(start_layout(stage))), stage.kernel, dΛ_end;
-              scratch = stage.scratch.kernel_scratch)   # Kᵀ · dΛ_end → start shape
-backward_adjoint!(stage::AbstractPrimitiveStage, dV_start) =
-    forward!(similar(dV_start, layout_size(end_layout(stage))), stage.kernel, dV_start;
-             scratch = stage.scratch.kernel_scratch)    # K · dV_start → end shape
+backward_adjoint!(stage::PointwiseScaleStage, dV_start) = (a = _scale(stage.kernel);         d = stage.scratch.dV_end;   @. d = a * dV_start)
+forward_adjoint!(stage::PointwiseScaleStage, dΛ_end)    = (f = _forward_scale(stage.kernel); d = stage.scratch.dΛ_start; @. d = f * dΛ_end)
 
-# PointwiseScaleStage (discount / reproduction / renorm) #
-#-------------------------------------------------------#
+backward_adjoint!(chain::ChainStage, dV_start) =
+    foldl((dV, s) -> backward_adjoint!(s, dV), components(chain); init = dV_start)
 
-backward_adjoint!(stage::PointwiseScaleStage, dV_start) = _scale(stage.kernel) .* dV_start
-forward_adjoint!(stage::PointwiseScaleStage, dΛ_end)    = _forward_scale(stage.kernel) .* dΛ_end
+forward_adjoint!(chain::ChainStage, dΛ_end) =
+    foldr((s, dΛ) -> forward_adjoint!(s, dΛ), components(chain); init = dΛ_end)
 
-# ChainStage #
-#------------#
-
-function backward_adjoint!(spec::ChainStageSpec, dV_start, buffer::ChainStageBuffer)
-    dV = dV_start
-    for s in buffer.stages
-        dV = backward_adjoint!(s, dV)
-    end
-    return dV
-end
-
-function forward_adjoint!(spec::ChainStageSpec, dΛ_end, buffer::ChainStageBuffer)
-    dΛ = dΛ_end
-    for i in length(buffer.stages):-1:1
-        dΛ = forward_adjoint!(buffer.stages[i], dΛ)
-    end
-    return dΛ
-end
-
-# ProductStage #
-#--------------#
-
-function backward_adjoint!(spec::ProductStageSpec, dV_start, buffer::ProductStageBuffer)
-    pdim   = axis_position(buffer.start_layout, spec.axis)
-    dV_end = similar(dV_start, layout_size(buffer.end_layout))
-    for (i, s) in enumerate(buffer.components)
-        selectdim(dV_end, pdim, i:i) .= backward_adjoint!(s, selectdim(dV_start, pdim, i:i))
+"Each factor's `backward_adjoint!` on its slice, written into the product's fused adjoint buffer `dV_fused`."
+function backward_adjoint!(stage::ProductStage, dV_start)
+    pdim   = axis_position(start_layout(stage), stage.spec.axis)
+    dV_end = stage.buffer.dV_fused
+    _foreach_factor(stage) do i, factor
+        _factor_slice(dV_end, pdim, i) .= backward_adjoint!(factor, _factor_slice(dV_start, pdim, i))
     end
     return dV_end
 end
 
-function forward_adjoint!(spec::ProductStageSpec, dΛ_end, buffer::ProductStageBuffer)
-    pdim     = axis_position(buffer.start_layout, spec.axis)
-    dΛ_start = similar(dΛ_end, layout_size(buffer.start_layout))
-    for (i, s) in enumerate(buffer.components)
-        selectdim(dΛ_start, pdim, i:i) .= forward_adjoint!(s, selectdim(dΛ_end, pdim, i:i))
+"Each factor's `forward_adjoint!` on its slice, written into the product's fused adjoint buffer `dΛ_fused`."
+function forward_adjoint!(stage::ProductStage, dΛ_end)
+    pdim     = axis_position(start_layout(stage), stage.spec.axis)
+    dΛ_start = stage.buffer.dΛ_fused
+    _foreach_factor(stage) do i, factor
+        _factor_slice(dΛ_start, pdim, i) .= forward_adjoint!(factor, _factor_slice(dΛ_end, pdim, i))
     end
     return dΛ_start
 end

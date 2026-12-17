@@ -21,7 +21,7 @@ function deaton_steady_state(p = deaton_params; verbosity = 1)
     hh  = deaton_household(p)
     env = deaton_env(p)
     res = solve_steady_state_given_env!(hh, env)
-    m   = compute_moments(hh, res.Λ, env)
+    m   = res.moments
 
     impatience = p.β * (1 + p.r)
 

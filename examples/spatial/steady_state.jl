@@ -2,8 +2,8 @@
 # Spatial Two-Location Steady State #
 ######################################
 
-# Damped tatonnement on `(K_home, K_abroad)` under location-specific
-# TFP. The per-pair inner work is delegated to
+# Damped tatonnement on the factors located at each place,
+# `(K_home, K_abroad, L_home, L_abroad)`, under location-specific TFP. The per-iteration inner work is delegated to
 # `HouseholdStages.solve_steady_state_given_env!`
 include("model.jl")
 
@@ -11,19 +11,24 @@ using Printf
 
 """
 Solve the spatial two-location steady state by damped tatonnement on
-the K-pair. The tolerance `tol = 0.25` (≈8% of per-location K) accepts
-the hard-argmax `ConsumptionSavingsStage` step-function floor.
+the capital and labour at each location. The capital tolerance `tol = 0.25` (≈8% of per-location K)
+accepts the hard-argmax `ConsumptionSavingsStage` step-function floor; labour, which has no such floor,
+is held to `tol_L`.
 """
 function spatial_steady_state(; p = params,
                                 K_home_0::Float64   = 3.0,
                                 K_abroad_0::Float64 = 3.0,
+                                L_home_0::Float64   = 0.5,
+                                L_abroad_0::Float64 = 0.5,
                                 damping::Float64    = 0.1,
                                 tol::Float64        = 0.25,
+                                tol_L::Float64      = 1e-3,
                                 maxiter::Int        = 120,
                                 verbosity::Int      = 1)
     hh = spatial_household(p)
 
     K_home, K_abroad = K_home_0, K_abroad_0
+    L_home, L_abroad = L_home_0, L_abroad_0
     iterations = 0
     converged  = false
     res_history = Tuple{Float64, Float64}[]
@@ -32,18 +37,19 @@ function spatial_steady_state(; p = params,
     V, Λ    = nothing, nothing   # warm-start placeholders
 
     while iterations < maxiter
-        pr  = spatial_prices(K_home, K_abroad, p)
-        env = (; K_home, K_abroad, pr.r_home, pr.w_home, pr.r_abroad, pr.w_abroad)
+        pr  = spatial_prices(K_home, K_abroad, L_home, L_abroad, p)
+        env = (; K_home, K_abroad, L_home, L_abroad, pr.r_home, pr.w_home, pr.r_abroad, pr.w_abroad)
 
         res = isnothing(V) ?
             solve_steady_state_given_env!(hh, env) :
             solve_steady_state_given_env!(hh, env;
                                           V_init = V, Λ_init = Λ)
         (; V, Λ, history) = res; (; vfi_iters, lambda_iters) = history
-        moments = compute_moments(hh, Λ, env)
+        moments = res.moments
 
         res_h = moments.K_home   - K_home
         res_a = moments.K_abroad - K_abroad
+        res_L = max(abs(moments.L_home - L_home), abs(moments.L_abroad - L_abroad))
         push!(res_history, (res_h, res_a))
         iterations += 1
 
@@ -53,18 +59,20 @@ function spatial_steady_state(; p = params,
             moments.K_home, moments.K_abroad, res_h, res_a,
             vfi_iters, lambda_iters)
 
-        if max(abs(res_h), abs(res_a)) < tol
+        if max(abs(res_h), abs(res_a)) < tol && res_L < tol_L
             converged = true
             break
         end
 
         K_home   = (1 - damping) * K_home   + damping * moments.K_home
         K_abroad = (1 - damping) * K_abroad + damping * moments.K_abroad
+        L_home   = (1 - damping) * L_home   + damping * moments.L_home
+        L_abroad = (1 - damping) * L_abroad + damping * moments.L_abroad
     end
 
-    converged || @warn "Spatial tatonnement stuck at tolerance $tol after $iterations iterations. Returning current K pair."
+    converged || @warn "Spatial tatonnement stuck at tolerance $tol after $iterations iterations. Returning current factors."
 
-    return (; K_home, K_abroad,
+    return (; K_home, K_abroad, L_home, L_abroad,
               pop_home   = moments.pop_home,
               pop_abroad = moments.pop_abroad,
               V, Λ, env,
@@ -83,6 +91,8 @@ if abspath(PROGRAM_FILE) == @__FILE__
                             "DID NOT CONVERGE in $(res.iterations) outer iterations.")
     @printf "  K_home     = %.4f\n" res.K_home
     @printf "  K_abroad   = %.4f\n" res.K_abroad
+    @printf "  L_home     = %.4f\n" res.L_home
+    @printf "  L_abroad   = %.4f\n" res.L_abroad
     @printf "  pop_home   = %.4f\n" res.pop_home
     @printf "  pop_abroad = %.4f\n" res.pop_abroad
     @printf "  r_home / r_abroad = %.4f / %.4f\n" res.env.r_home res.env.r_abroad

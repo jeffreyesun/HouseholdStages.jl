@@ -2,9 +2,8 @@
 
 Occupational choice — worker vs (productive, risky, limited-liability) **entrepreneur** — as the
 engine of wealth concentration. High-productivity households sort into entrepreneurship, capture the
-productivity boost on their invested wealth, and accumulate into the top tail. **Catalog status: ◐.**
-The occupational margin builds as a straight composition; the ◐ is one thing the library cannot say,
-named below.
+productivity boost on their invested wealth, and accumulate into the top tail. The occupational margin builds as a straight composition; one thing the library cannot say is named
+below.
 
 ## Why both legs carry a `Business` stage
 
@@ -13,19 +12,19 @@ a worker spine and an entrepreneur spine with an extra risk stage join as writte
 structurally uniform anyway, for a modelling reason: the worker's asset earns the safe return `R_f`,
 and that return **is** the `Business` stage's `anchor`. Dropping the stage from the worker leg would
 drop the safe return with it, so the worker carries a *degenerate* `Business` — zero excess mean, a
-numerically-negligible excess sd (the Gaussian stage requires `σ > 0`) — and the identity branch of
-`Realize`.
+numerically-negligible excess sd (the Gaussian stage requires `σ > 0`) — and the floor branch of
+`Realize`, `a ↦ max(a, a_floor)` with no project loss to absorb.
 
 What the occupational margin cannot be built from is ONE shared business stage gated on the
 occupation axis. A `GaussianLoadingStage`'s risky technology `anchor`/`increment_mean`/`increment_sd`
 are scalars or `FromEnv`, never axis-closures, so a single business stage offers the same gamble to
 every occupation and cannot be switched on for one slice and off for another. The risk margin has to
-live in a per-leg stage — which is what the `⊕` build gives it, and which is the catalog's ◐
-(EXAMPLES.md §2, limitation (a)).
+live in a per-leg stage — which is what the `⊕` build gives it, and which is the limitation
+this example works around.
 
 ## The block — one `⊕` leg per occupation
 
-The catalog names two routes to the entrepreneurial risk margin, "a wealth-floor or a fully separate
+Two routes reach the entrepreneurial risk margin, "a wealth-floor or a fully separate
 `⊕` leg." This example takes the **separate-`⊕`-leg** route:
 
 ```
@@ -85,12 +84,11 @@ ability + self-financed accumulation), realised within the streaming vocabulary.
 - **Comparative static.** A steeper business success multiple `R_up` pulls slightly more households
   into entrepreneurship (`share 0.035 → 0.043` for `R_up = 1.45 → 1.70`).
 
-The occupation-axis moment and the direct `Λ`-slice agree (`0.033` both ways), validating the
-`:occupation` accounting. Partial equilibrium — no market clears, so the outer loop is a single
-`solve_steady_state_given_env!`.
+The occupation-axis mass moment and the block's `entrepreneur_share` integrand agree (`0.033` both
+ways), validating the `:occupation` accounting. Partial equilibrium — no market clears, so the outer
+loop is a single `solve_steady_state_given_env!`.
 
 ## Literature
 
 Quadrini (2000, RED); Cagetti & De Nardi (2006, JPE); Vereshchagina & Hopenhayn (2009, AER) for the
-risk-margin convexity (`examples/risk_shifting`). EXAMPLES.md §2 (entrepreneurship ◐) and §4
-(occupational choice as direction-control sugar).
+risk-margin convexity (`examples/risk_shifting`). Indexed in `EXAMPLES.md`.

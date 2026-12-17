@@ -8,7 +8,7 @@
 # income funds consumption and saving. References: Chang–Kim (2007),
 # Pijoan-Mas (2006), Heathcote–Storesletten–Violante (2014).
 #
-# THE FOC SUBSTITUTION (the ✅ build). With GHH preferences
+# THE FOC SUBSTITUTION (the build). With GHH preferences
 #
 #     felicity = u(c − v(n)),   v(n) = ψ·n^{1+1/φ}/(1+1/φ),
 #
@@ -22,28 +22,28 @@
 # substituted BEFORE the savings argmax, collapsing the joint problem to the plain
 # Aiyagari spine:
 #
-#     IncomeShock ∘ IncomeReceipt(cash = (1+r)b + w·ε·n*) ∘ ConsumptionSavings(u(c − v(n*)))
+#     IncomeShock ∘ IncomeReceipt(cash = (1+r)b + w·ε·n* − v(n*)) ∘ ConsumptionSavings(u(c))
 #
-# `IncomeReceipt` folds the closed-form labor income `w·ε·n*(w,ε)` into cash-on-hand;
-# the savings stage's felicity is `u(c − v(n*))`, the GHH composite (disutility netted
-# out of consumption). Both `n*` and `v(n*)` are constants given the (w, ε) the cell
-# faces, so the within-period problem is a STANDARD consumption-savings argmax over a
-# shifted consumption — no extra choice axis, no coupling. This is why GHH is the clean
-# ✅ build.
+# `IncomeReceipt` folds the closed-form labor income `w·ε·n*(w,ε)`, net of the hours
+# disutility `v(n*)`, into cash-on-hand, so the `c` the savings stage chooses is the GHH
+# composite `c − v(n*)` and its felicity is plain CRRA. Both `n*` and `v(n*)` are
+# constants given the (w, ε) the cell faces, so the within-period problem is a STANDARD
+# consumption-savings argmax — no extra choice axis, no coupling. This is why the example
+# uses GHH.
 #
 # WHY GHH AND NOT SEPARABLE u(c) − v(n). With separable CRRA the FOC is
 # `ψ·n^{1/φ} = w·ε·c^{−σ}`, i.e. `n*(c) = (w·ε/ψ)^φ · c^{−σφ}` — hours depend on
 # consumption, so labor income `w·ε·n*(c)` re-enters the budget that funds `c`, and the
 # cash-on-hand that the savings stage consumes from would itself depend on the savings
-# choice. That circularity is the ◐ case. GHH severs it (`n*` wealth/consumption-free),
-# giving an EXACT closed-form substitution and the ✅.
+# choice, so no closed-form substitution exists. GHH severs that circularity (`n*` is
+# wealth/consumption-free), giving an EXACT closed-form substitution.
 #
-# THE ◐ ROUTE-A ALTERNATIVE (not built here). The fully joint version — keeping hours as
+# THE JOINT ALTERNATIVE (not built here). The fully joint version — keeping hours as
 # a genuine second choice rather than substituting the FOC — is the two_asset_hank
 # auxiliary-choice-axis pattern: an `ArgmaxStage` picking `n` onto an auxiliary `:hours`
 # axis, a `WealthChangeStage` reading `:hours` to set cash, a `ForgetfulSumStage`
 # collapsing `:hours`, then `ConsumptionSavingsStage`. That works for ANY (e.g.
-# non-separable) preferences but discretizes hours; the closed-form ✅ here is exact.
+# non-separable) preferences but discretizes hours; the closed form here is exact.
 
 using HouseholdStages
 
@@ -94,9 +94,9 @@ labor_disutility(n, p = labor_supply_params) = p.ψ * n^(1 + 1 / p.φ) / (1 + 1 
 
 """
 Build the moment-attached Aiyagari-with-endogenous-labor household block
-`IncomeShock ∘ IncomeReceipt(GHH) ∘ ConsumptionSavings(GHH)`. The receipt closure folds
-the closed-form labor income `w·ε·n*(w·ε)` into cash-on-hand; the savings felicity is the
-GHH composite `u(c − v(n*))`, reading the productivity axis via `utility_axes = (:income,)`.
+`IncomeShock ∘ IncomeReceipt(GHH) ∘ ConsumptionSavings`. The receipt closure folds the
+closed-form labor income `w·ε·n*(w·ε)` less the disutility `v(n*)` into cash-on-hand, so
+the savings stage's CRRA felicity is over the GHH composite `c − v(n*)`.
 Attaches `K_supplied = ∫ wealth`, `L_supplied = ∫ ε·n*` (effective labor), and
 `hours = ∫ n*` (aggregate hours, divide by mass for the mean).
 """
@@ -106,25 +106,22 @@ function labor_supply_household(p = labor_supply_params)
         :income => Discrete(p.y_grid),
     )
 
-    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y)
-    receipt = IncomeStage(layout;                                  # cash = (1+r)b + w·ε·n*(w·ε)
-        wealth_post = (; wealth, income, env) ->
-            (1 + env.r) * wealth + env.w * income * n_star(env.w * income, p),
-        axis = :wealth)
+    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y')
+    receipt = IncomeStage(layout;                                  # cash = (1+r)b + w·ε·n* − v(n*)
+        wealth_post = function (; wealth, income, env)
+            n = n_star(env.w * income, p)
+            return (1 + env.r) * wealth + env.w * income * n - labor_disutility(n, p)
+        end)
     savings = ConsumptionSavingsStage(layout;
         β            = p.β,
-        utility      = (cell, c; env) ->                           # u(c − v(n*)): the GHH composite
-            u_crra(c - labor_disutility(n_star(env.w * cell.income, p), p), Val(p.σ)),
-        utility_axes = (:income,),
+        utility      = (; c) -> u_crra(c, Val(p.σ)),                  # u(c − v(n*)): c is the GHH composite
         axis         = :wealth)
 
     hh = shock ∘ receipt ∘ savings
-    return define_moments!(hh;
-        K_supplied = at_end(integrand = :wealth, reduce = sum),
-        L_supplied = at_end(integrand = (; income, env) -> income * n_star(env.w * income, p),
-                            reduce = sum),
-        hours      = at_end(integrand = (; income, env) -> n_star(env.w * income, p),
-                            reduce = sum),
+    return moments_at_end(hh;
+        K_supplied = :wealth,
+        L_supplied = (; income, env) -> income * n_star(env.w * income, p),
+        hours      = (; income, env) -> n_star(env.w * income, p),
     )
 end
 

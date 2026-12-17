@@ -38,14 +38,14 @@ function aiyagari_household(p::MITShockParams)
         :income => Discrete(p.y_grid),
     )
 
-    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y)
+    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y')
     receipt = IncomeStage(layout)               # (1+r)·wealth + w·income, the standard receipt
     savings = ConsumptionSavingsStage(layout;   # defaults: (; axis = :wealth)
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)),
+        utility = (; c) -> u_crra(c, Val(p.σ)),
     )
-    return define_moments!(shock ∘ receipt ∘ savings;
-        K_supplied = at_end(integrand = :wealth, reduce = sum),
+    return moments_at_end(shock ∘ receipt ∘ savings;
+        K_supplied = :wealth,
     )
 end
 
@@ -92,7 +92,7 @@ function solve_ss(hh, p; A::Float64, K_init::Float64,
             solve_steady_state_given_env!(hh, env) :
             solve_steady_state_given_env!(hh, env; V_init = V, Λ_init = Λ)
         V, Λ = res.V, res.Λ
-        K_supplied = compute_moments(hh, Λ, env).K_supplied
+        K_supplied = res.moments.K_supplied
         K_err = abs(K_supplied - K) / K
         iters += 1
         K_err <= rtol && break
@@ -120,9 +120,9 @@ ss_post = solve_ss(hh, p; A = A_0, K_init = ss_pre.K)
 #------------------------------------------#
 
 # Each candidate `K_path` defines an `env_path`, handed to the library's
-# `solve_transition_given_env_path!`, which allocates per-period chains
-# sharing the Spec, runs a backward sweep (terminal `V_T = V_ss_post`)
-# followed by a forward sweep (initial `Λ_0 = Λ_ss_pre`), and returns
+# `solve_transition_given_env_path!`, which rebuilds the chain once,
+# runs a backward sweep (terminal `V_T = V_ss_post`) followed by a
+# forward sweep (initial `Λ_0 = Λ_ss_pre`), and returns
 # the V/Λ paths plus per-period moments. The outer loop reads off
 # `K_supplied[t]` from `tr.moments_path` and damped-updates `K_path`.
 
@@ -194,7 +194,7 @@ ss_tight = solve_steady_state_given_env!(hh, ss_env; vfi_tol = 1e-11, lambda_tol
 V_ss_pre, Λ_ss_pre = ss_tight.V, ss_tight.Λ
 
 T_horizon = 30
-𝓔 = expectation_vectors(hh, cell -> cell.wealth, T_horizon)
+𝓔 = expectation_vectors(hh, :K_supplied, T_horizon)        # ℰ_1 … ℰ_{T-1} of the K_supplied moment
 @printf "  produced %d expectation arrays of shape %s\n" length(𝓔) string(size(𝓔[1]))
 @printf "  ⟨𝓔[1], Λ_ss⟩ = %.4f  (≈ K_ss_pre = %.4f)\n" sum(𝓔[1] .* Λ_ss_pre) K_ss_pre
 

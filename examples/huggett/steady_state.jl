@@ -48,7 +48,7 @@ function huggett_steady_state(p = huggett_params;
             solve_steady_state_given_env!(hh, env) :
             solve_steady_state_given_env!(hh, env; V_init = V, Λ_init = Λ)
         (; V, Λ) = res
-        A = compute_moments(hh, Λ, env).A_supplied
+        A = res.moments.A_supplied
         return A
     end
 

@@ -20,9 +20,10 @@
 # applies the deterministic wealth update.
 #
 # The wealth grid is log-spaced (dense near zero, coarse at the top).
-# The two locations clear their capital markets independently in the
-# outer damped tatonnement on `(K_home, K_abroad)`; no inter-location
-# trade.
+# Each location prices the capital and labour located there, and the two
+# clear their factor markets independently in the outer damped
+# tatonnement on `(K_home, K_abroad, L_home, L_abroad)`; no
+# inter-location trade.
 
 using HouseholdStages
 
@@ -35,7 +36,6 @@ using HouseholdStages
     σ :: Float64       = 1.5
     α :: Float64       = 0.36
     δ :: Float64       = 0.08
-    L :: Float64       = 1.0
     y_grid :: Vector{Float64} = [0.6, 1.0, 1.4]
     P_y    :: Matrix{Float64} = [0.7 0.2 0.1;
                                  0.2 0.6 0.2;
@@ -63,7 +63,9 @@ const params = SpatialParams()
 """
 Build the moment-attached spatial household block
 `IncomeShock ∘ Migration ∘ IncomeReceipt ∘ ConsumptionSavings`,
-with per-location capital and population moments attached at the end.
+with per-location capital and labour attached to the receipt (the wealth that
+earns each location's return and the efficiency units its wage pays, held where
+this period's move left them) and per-location population attached at the end.
 The wealth-axis log grid and the four-stage layout are inlined here.
 """
 function spatial_household(p = params)
@@ -73,10 +75,10 @@ function spatial_household(p = params)
         :location => Discrete([:home, :abroad]),
     )
 
-    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y)
+    shock   = MarkovStage(layout; axis = :income, transition_matrix = p.P_y')
     move    = MigrationStage(layout;   # defaults: (; axis = :location)
         migration_cost = [0.0           p.migration_cost;
-                          p.migration_cost 0.0],
+                          p.migration_cost 0.0]',
         ε              = p.ε_logit,
     )
     receipt = WealthChangeStage(layout;   # defaults: (; axis = :wealth)
@@ -86,25 +88,21 @@ function spatial_household(p = params)
             return (1 + r_loc) * wealth + w_loc * income
         end,
     )
+    receipt = with_moments(receipt;
+        K_home   = at_start((; location, wealth) -> location == :home ? wealth : 0.0),
+        K_abroad = at_start((; location, wealth) -> location == :abroad ? wealth : 0.0),
+        L_home   = at_start((; location, income) -> location == :home ? income : 0.0),
+        L_abroad = at_start((; location, income) -> location == :abroad ? income : 0.0),
+    )
     savings = ConsumptionSavingsStage(layout;   # defaults: (; axis = :wealth)
         β       = p.β,
-        utility = (cell, c) -> u_crra(c, Val(p.σ)),
+        utility = (; c) -> u_crra(c, Val(p.σ)),
     )
 
     hh = shock ∘ move ∘ receipt ∘ savings
-    return define_moments!(hh;
-        K_home     = at_end(
-            integrand = (; location, wealth) -> location == :home ? wealth : 0.0,
-            reduce = sum),
-        K_abroad   = at_end(
-            integrand = (; location, wealth) -> location == :abroad ? wealth : 0.0,
-            reduce = sum),
-        pop_home   = at_end(
-            integrand = (; location) -> location == :home ? 1.0 : 0.0,
-            reduce = sum),
-        pop_abroad = at_end(
-            integrand = (; location) -> location == :abroad ? 1.0 : 0.0,
-            reduce = sum),
+    return moments_at_end(hh;
+        pop_home   = (; location) -> location == :home ? 1.0 : 0.0,
+        pop_abroad = (; location) -> location == :abroad ? 1.0 : 0.0,
     )
 end
 
@@ -113,16 +111,15 @@ end
 #-------------------------------------------------------------------#
 
 """
-Cobb-Douglas factor prices at each location. Aggregate labor `p.L` is
-split equally between the two locations (`L_each = L / 2`); each
-location's capital market clears independently in the outer loop.
+Cobb-Douglas factor prices at each location, from the capital and the
+efficiency units of labour located there; each location's factor markets
+clear independently in the outer loop.
 """
-function spatial_prices(K_home::Real, K_abroad::Real, p = params)
-    (; α, δ, L, A_home, A_abroad) = p
-    L_each   = L / 2
-    r_home   = α * A_home * (K_home / L_each)^(α - 1) - δ
-    w_home   = (1 - α) * A_home * (K_home / L_each)^α
-    r_abroad = α * A_abroad * (K_abroad / L_each)^(α - 1) - δ
-    w_abroad = (1 - α) * A_abroad * (K_abroad / L_each)^α
+function spatial_prices(K_home::Real, K_abroad::Real, L_home::Real, L_abroad::Real, p = params)
+    (; α, δ, A_home, A_abroad) = p
+    r_home   = α * A_home * (K_home / L_home)^(α - 1) - δ
+    w_home   = (1 - α) * A_home * (K_home / L_home)^α
+    r_abroad = α * A_abroad * (K_abroad / L_abroad)^(α - 1) - δ
+    w_abroad = (1 - α) * A_abroad * (K_abroad / L_abroad)^α
     return (; r_home, w_home, r_abroad, w_abroad)
 end

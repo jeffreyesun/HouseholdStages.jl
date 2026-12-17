@@ -13,10 +13,10 @@
 #   policy → reprice q'(a',y) = (1/(1+rf))·(1 − Σ_{y'} P[y,y']·default(a',y'))
 #   → damp q ← q + speed·(q' − q) → repeat to a fixed point.
 #
-# Reading the per-cell repay/default choice off the solved `DefaultStage`
-# (a library `ArgmaxStage` on `:status`) is ordinary driver work — exactly the
-# kind of "reach into the solved block from outside" the framework intends.
-# The within-period block is library stages only; see `model.jl`.
+# The per-cell repay/default choice is read as the solved block's `default_choice`
+# policy — the `policy` declared on the `DefaultStage` when the block is built and
+# read after the solve, the same route as any other moment. The within-period
+# block is library stages only; see `model.jl`.
 
 include("model.jl")
 
@@ -30,14 +30,11 @@ using LinearAlgebra: dot
 """
 The good-standing default policy of the solved chain as a `(N_a, N_y)` `Bool` matrix
 `default[ia', iy']` = true iff a good-standing agent entering with assets `a'` and income `y'`
-chooses to default. Found by locating the unique `:status`-axis `ArgmaxStage` (the `DefaultStage`)
-and reading its solved policy (the chosen status index per cell); index 2 on the good-standing
-(`status = 1`) slice is the default choice.
+chooses to default. Reads the block's seated `default_choice` policy (the chosen status value
+per cell); a chosen status of 2 on the good-standing (`status = 1`) slice is default.
 """
-function default_policy(built)
-    stages  = collect(built.hh.buffer.stages)
-    dstage  = only(filter(s -> s isa ArgmaxStage && s.spec.axis == :status, stages))
-    pol     = policy(dstage)                       # (N_a, N_y, N_status): chosen after-status index
+function default_policy(hh)
+    pol = policies(hh).default_choice               # (N_a, N_y, N_status): the chosen status per cell
     return pol[:, :, 1] .== 2                       # default iff the good-standing cell chose status 2
 end
 
@@ -92,7 +89,7 @@ function arellano_steady_state(p = arellano_params;
             solve_steady_state_given_env!(hh, env; V_init = V, Λ_init = Λ)
         (; V, Λ) = res
 
-        defmat = default_policy(built)
+        defmat = default_policy(hh)
         q_new  = reprice(defmat, built, p)
         q_err  = maximum(abs.(q_new .- q))
         iterations += 1
@@ -129,15 +126,13 @@ end
 """
 The stationary on-path default rate: the mass of good-standing agents who default NEXT period, over
 total good-standing mass. The end-of-period `Λ` carries this period's income, but the default
-decision follows next period's income shock, so the per-cell default probability is the
-income-convolved `ED = default·Pᵀ` (the very object lenders price off) — not `defmat` directly.
+decision follows next period's income shock, so the numerator is the good-standing mass reaching the
+`DefaultStage` after that shock and choosing to default — the block's `default_mass` `at_start`
+moment, paired with exactly that income-convolved measure.
 """
 function stationary_default_rate(res)
-    Λ_good = res.Λ[:, :, 1]
-    good   = sum(Λ_good)
-    good <= 0 && return 0.0
-    ED = Float64.(res.defmat) * transpose(res.built.P_y)   # ED[a', y] = E[default next period | a', y]
-    return sum(Λ_good .* ED) / good
+    m = moments(res.built.hh)
+    return m.good_mass > 0 ? m.default_mass / m.good_mass : 0.0
 end
 
 
@@ -149,7 +144,7 @@ if abspath(PROGRAM_FILE) == @__FILE__
     @time res = arellano_steady_state(; verbosity = 2)
     p = res.p
 
-    m = compute_moments(res.built.hh, res.Λ, arellano_env(res.q, p))
+    m = moments(res.built.hh)                    # paired by the final solve, at the converged q
 
     println(res.converged ? "q fixed point converged in $(res.iterations) iterations." :
                             "q fixed point DID NOT CONVERGE in $(res.iterations) iterations (q_err = $(res.q_err)).")

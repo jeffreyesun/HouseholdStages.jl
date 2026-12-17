@@ -8,22 +8,25 @@ match capital: better-invested matches are more stable.
 
 ```
 Household block = MatchInvestStage ∘ SeparationStage
-                = CapitalInvestmentStage(:match_capital)  ∘  MarkovStage(:married | match_capital)
+                = (ArgmaxStage(:match_capital) ∘ TimeDiscountingStage)  ∘  MarkovStage(:married | match_capital)
 ```
 
 State = `(match_capital, married)`, with `:married` the 2-state axis `[1, 0]`
 (married, separated/absorbing). `∘` runs the LEFT stage first: invest in the match,
 then draw the separation shock on the chosen match capital.
 
-- **`CapitalInvestmentStage(:match_capital)`** — from match capital `m` the couple chooses
-  next stock `m'`, paying a convex investment cost
-  `effort_cost(i; env) = R·(i/a)^{1/γ}` on gross investment `i = m' − (1−δ)m`
-  (`δ` = match depreciation) and earning the match flow `production(m) = R·m`
-  (Becker's match-specific surplus). Identical stage to `examples/human_capital`
+- **`MatchInvestStage`** — an `ArgmaxStage` on `:match_capital` discounted by a
+  `TimeDiscountingStage`: from match capital `m` the couple chooses
+  next stock `m'`, with pairwise reward `1{married}·R·m − effort_cost(m' − (1−δ)m; env)` where
+  `effort_cost(i; env) = R·(i/a)^{1/γ}` is a convex cost on gross investment
+  `i = m' − (1−δ)m`
+  (`δ` = match depreciation) and `R·m` is the match flow
+  (Becker's match-specific surplus), paid only while married. The same construction as `examples/human_capital`
   and `examples/health`, different flow.
-- **`MarkovStage(:married | match_capital)`** — a 2×2 row-stochastic transition
+- **`MarkovStage(:married | match_capital)`** — a 2×2 column-stochastic transition
   with the separated state absorbing, supplied as a match-capital-dependent dep
-  closure `(; match_capital) -> [stay(m) 1−stay(m); 0 1]`. The retention
+  closure `(; match_capital) -> [stay(m) 0; 1−stay(m) 1]` (rows = after, columns =
+  before). The retention
   probability `stay(m)` is a **logistic increasing in `m`**, so the separation
   hazard `1−stay(m)` falls with match capital. Economic data fed to the existing
   stage — not a new stage.
@@ -34,12 +37,14 @@ is `:health→:match_capital`, `:alive→:married`, mortality→separation hazar
 
 ## Driver (example-side, allowed)
 
-`steady_state.jl` is a finite-horizon **within-match cohort** solve, exactly like
-`examples/health/steady_state.jl`: backward induction over durations `N_age…1`
-seating each period's investment policy, then a forward sweep of a couple "born"
-married at `m0`. Each period a `1−stay(m)` share of the married mass moves into the
-absorbing separated state, so the married sub-mass traces the separation curve. The
-duration-specific investment efficiency `a` is threaded through `env` by the driver.
+`steady_state.jl` is a finite-horizon **within-match cohort** solve with the
+exported `solve_transition_given_env_path!`: the solver seats each duration's
+investment policy on the duration-indexed env path (terminal continuation `V =
+0` past the last duration) and pushes a couple "born" married at `m0` forward
+through the durations. Each period a `1−stay(m)` share of the married mass moves
+into the absorbing separated state, so the married sub-mass traces the separation
+curve. The duration-specific investment efficiency `a` rides in `env`, and the
+block's `at_start` moments are paired with the cohort entering each duration.
 
 ### Why finite-horizon, not stationary
 
@@ -48,7 +53,7 @@ into the absorbing separated state. A nondegenerate stationary married-mass woul
 need a forward mass-injection source (new couples entering), i.e. the two-sided
 matching / formation problem. The within-match cohort sidesteps that honestly.
 
-## Catalog status: within-match ✅ (formation = matching gap)
+## Scope: within-match only (formation is two-sided matching)
 
 This example builds **only the within-match investment + capital-dependent
 separation hazard**. The two-sided match **formation / bargaining** (who marries
@@ -64,7 +69,7 @@ julia --startup-file=no --project=. examples/marriage_capital/steady_state.jl
 
 Confirmed output: total grid mass conserved at `1.000000` every duration (mass
 accumulates in the absorbing separated state), `V` finite everywhere, married rate
-decaying `1.00 → 0.67 (mid) → 0.02 (end)` along the separation curve, separation
+decaying `1.00 → 0.78 (mid) → 0.12 (end)` along the separation curve, separation
 hazard `0.76` at low `m` vs `0.01` at high `m` (falls with capital), mean match
-capital among the still-married hump-shaped (peak `16.78` at duration 9), expected
-relationship length `19.6` periods.
+capital among the still-married hump-shaped (peak `19.08` at duration 10), expected
+relationship length `24.4` periods.

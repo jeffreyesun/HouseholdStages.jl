@@ -26,23 +26,22 @@ function entrepreneurship_steady_state(p = entrepreneurship_params; a_floor = p.
     env = entrepreneurship_env(p; a_floor)
     res = solve_steady_state_given_env!(hh, env)
     Λ   = res.Λ
-    m   = compute_moments(hh, Λ, env)
+    m   = res.moments
 
-    # Per-occupation decomposition from the stationary Λ (occupation at position 3).
-    out_layout = end_layout(hh)
-    cells      = cell_array(out_layout)
-    wealth     = getproperty.(cells, :wealth)
-
-    occ_mass        = [sum(Λ[:, :, o])                          for o in 1:2]
-    occ_wealth_sum  = [sum(wealth[:, :, o] .* Λ[:, :, o])       for o in 1:2]
-    occ_mean_wealth = occ_wealth_sum ./ max.(occ_mass, eps())
+    # Per-occupation decomposition from the block's own moments.
+    occ_mass        = m.occupation_mass
+    occ_mean_wealth = m.occupation_wealth ./ max.(occ_mass, eps())
     entre_share     = occ_mass[2]                                # mass already sums to 1
 
-    # Wealth concentration: top-1% and top-10% shares of total wealth.
-    w_flat = vec(wealth); λ_flat = vec(Λ)
-    ord    = sortperm(w_flat)
-    w_s, λ_s = w_flat[ord], λ_flat[ord]
-    cum_mass = cumsum(λ_s)
+    # Wealth concentration: top-1% and top-10% shares of the total, cumulating the block's cell
+    # masses in wealth order (the rank cut splits a wealth value shared by several cells).
+    out_layout = end_layout(hh)
+    cells      = cell_array(out_layout)
+    w_flat     = vec(getproperty.(cells, :wealth))
+    λ_flat     = vec(m.cell_mass)
+    ord        = sortperm(w_flat)
+    w_s, λ_s   = w_flat[ord], λ_flat[ord]
+    cum_mass   = cumsum(λ_s)
     total_wealth = sum(w_s .* λ_s)
     top_share(q) = sum((w_s .* λ_s)[cum_mass .>= 1 - q]) / total_wealth
     top1, top10 = top_share(0.01), top_share(0.10)
